@@ -1,0 +1,15 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/xiara-lang",
+    "crates/xiara-render",
+    "crates/xiara-vulkan",
+    "crates/xiara-display",
+    "crates/xiara-compositor",
+    "crates/xiara-init",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"

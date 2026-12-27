@@ -1,0 +1,16 @@
+# XiaraOS Bar Layer (Floating Bar + App Bar)
+bar id=floating_bar kind=floating position=top width=520 height=40 radius=14 color=surface border=accent visible=false
+  text "XiaraOS Floating Bar" x=16 y=12 color=text
+  button "Close" x=440 y=8 w=66 h=24 color=border hover=accent text_color=text action=toggle_floating
+
+bar id=app_bar kind=app position=bottom height=44 color=titlebar border=border
+  button "Apps" x=12 y=8 w=74 h=28 radius=6 color=accent hover=#6366f1 text_color=on_accent action=toggle_apps_menu
+  button "Float Bar" x=96 y=8 w=94 h=28 radius=6 color=surface hover=border text_color=text action=toggle_floating
+  button "Notify" x=200 y=8 w=82 h=28 radius=6 color=surface hover=border text_color=text action=toggle_notification
+  button "Popup" x=292 y=8 w=76 h=28 radius=6 color=surface hover=border text_color=text action=toggle_popup
+  button "Theme" x=378 y=8 w=74 h=28 radius=6 color=surface hover=border text_color=text action=toggle_theme
+  button "Shader" x=462 y=8 w=80 h=28 radius=6 color=#0f766e hover=#14b8a6 text_color=on_accent action=cycle_shader
+  button "SCM Debug" x=552 y=8 w=104 h=28 radius=6 color=#7c2d12 hover=#9a3412 text_color=#fed7aa action=toggle_scm_debug
+  button "Power" x=666 y=8 w=74 h=28 radius=6 color=#991b1b hover=#dc2626 text_color=on_accent action=toggle_power_menu
+  icon src="assets/settings.xiarauiicon" x=754 y=14 scale=1
+  clock right x=16 y=14 color=muted

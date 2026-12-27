@@ -1,0 +1,9 @@
+[package]
+name = "xiara-vulkan"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ash = "0.38"
+xiara-render = { path = "../xiara-render" }

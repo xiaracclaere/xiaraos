@@ -1,0 +1,122 @@
+#version 450
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(std430, binding = 0) readonly buffer InPixels {
+    uint in_pixels[];
+};
+
+layout(std430, binding = 1) writeonly buffer OutPixels {
+    uint out_pixels[];
+};
+
+layout(std430, binding = 2) readonly buffer UnderPixels {
+    uint under_pixels[];
+};
+
+layout(std430, binding = 3) readonly buffer RoundedRects {
+    uint rect_count;
+    uint _pad0;
+    uint _pad1;
+    uint _pad2;
+    vec4 rects[64];         // x, y, w, h
+    vec4 radii[64];         // x = radius, y = border_width
+    vec4 border_colors[64]; // normalized r, g, b, a
+} rr;
+
+layout(push_constant) uniform PushConstants {
+    uvec2 screen_size;
+    uvec2 rect_origin;
+    uvec2 rect_size;
+    float time;
+    uint style_mode;
+    vec2 cursor_pos;
+} pc;
+
+vec4 unpack_rgba(uint packed) {
+    float r = float(packed & 0xFFu) / 255.0;
+    float g = float((packed >> 8u) & 0xFFu) / 255.0;
+    float b = float((packed >> 16u) & 0xFFu) / 255.0;
+    float a = float((packed >> 24u) & 0xFFu) / 255.0;
+    return vec4(r, g, b, a);
+}
+
+uint pack_rgba(vec4 c) {
+    uint r = uint(clamp(c.r, 0.0, 1.0) * 255.0 + 0.5);
+    uint g = uint(clamp(c.g, 0.0, 1.0) * 255.0 + 0.5);
+    uint b = uint(clamp(c.b, 0.0, 1.0) * 255.0 + 0.5);
+    uint a = uint(clamp(c.a, 0.0, 1.0) * 255.0 + 0.5);
+    return (a << 24u) | (b << 16u) | (g << 8u) | r;
+}
+
+void main() {
+    uvec2 local = gl_GlobalInvocationID.xy;
+    if (local.x >= pc.rect_size.x || local.y >= pc.rect_size.y) {
+        return;
+    }
+
+    uvec2 pos = pc.rect_origin + local;
+    if (pos.x >= pc.screen_size.x || pos.y >= pc.screen_size.y) {
+        return;
+    }
+
+    uint idx = pos.y * pc.screen_size.x + pos.x;
+    vec4 color = unpack_rgba(in_pixels[idx]);
+
+    // Apply Vulkan SDF corner rounding ONLY to unoccluded corner pixels tagged by LLR
+    // in under_pixels's alpha channel (1-based RoundedRect index; 0 = skip).
+    vec2 fpos = vec2(pos);
+    uint under_packed = under_pixels[idx];
+    uint rect_tag = (under_packed >> 24u) & 0xFFu;
+    if (rect_tag > 0u && rect_tag <= min(rr.rect_count, 64u)) {
+        uint i = rect_tag - 1u;
+        vec2 rpos = rr.rects[i].xy;
+        vec2 rsize = rr.rects[i].zw;
+        float rad = min(rr.radii[i].x, min(rsize.x, rsize.y) * 0.5);
+        if (rad > 0.0) {
+            vec2 p = fpos + 0.5;
+            vec2 center = rpos + rsize * 0.5;
+            vec2 half_ext = max(rsize * 0.5 - vec2(rad), vec2(0.0));
+            vec2 q = abs(p - center) - half_ext;
+            float sdf = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rad;
+            float bw = rr.radii[i].y;
+            vec4 under = vec4(unpack_rgba(under_packed).rgb, 1.0);
+            if (bw > 0.0) {
+                float outer = 1.0 - smoothstep(-0.6, 0.6, sdf);
+                float inner = 1.0 - smoothstep(-bw - 0.6, -bw + 0.6, sdf);
+                vec4 shape = mix(rr.border_colors[i], color, inner);
+                color = mix(under, shape, outer);
+            } else {
+                float cov = 1.0 - smoothstep(-0.6, 0.6, sdf);
+                color = mix(under, color, cov);
+            }
+        }
+    }
+
+    if (pc.style_mode == 0u) {
+        // Mode 0: Crisp XiaraUI default (subtle contrast & vibrance polish)
+        vec3 rgb = color.rgb;
+        float luma = dot(rgb, vec3(0.299, 0.587, 0.114));
+        rgb = mix(vec3(luma), rgb, 1.06);
+        rgb = (rgb - 0.5) * 1.02 + 0.5;
+        color.rgb = clamp(rgb, 0.0, 1.0);
+    } else if (pc.style_mode == 1u) {
+        // Mode 1: Cursor-reactive ambient glow + warm/violet tint
+        float d = distance(fpos, pc.cursor_pos);
+        float glow = exp(-d * 0.0085) * 0.22;
+        vec3 tint = vec3(0.55, 0.42, 0.98);
+        color.rgb = clamp(color.rgb + tint * glow, 0.0, 1.0);
+        vec2 uv = fpos / max(vec2(pc.screen_size), vec2(1.0));
+        float vig = 1.0 - smoothstep(0.45, 0.95, distance(uv, vec2(0.5)));
+        color.rgb *= mix(0.88, 1.04, vig);
+    } else {
+        // Mode 2: Subtle scanline + cool cyber grade
+        float scan = (mod(float(pos.y), 3.0) < 1.0) ? 0.90 : 1.0;
+        vec3 cyber = color.rgb * vec3(0.88, 0.98, 1.08) * scan;
+        float pulse = 0.02 * sin(pc.time * 2.0 + float(pos.y) * 0.02);
+        color.rgb = clamp(cyber + vec3(0.0, pulse, pulse * 1.5), 0.0, 1.0);
+    }
+
+    color.a = 1.0;
+    out_pixels[idx] = pack_rgba(color);
+}

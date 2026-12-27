@@ -1,0 +1,4 @@
+# XiaraOS Themes: Dark (gray) and Light (white)
+theme dark default accent=#5500ff accent_border=#3901a8 on_accent=#ffffff background=#1c1c1e surface=#2c2c2e titlebar=#232326 border=#3f3f46 text=#f8fafc muted=#a1a1aa success=#10b981 warning=#f59e0b danger=#ef4444
+
+theme light accent=#5500ff accent_border=#3901a8 on_accent=#ffffff background=#f4f4f5 surface=#ffffff titlebar=#e4e4e7 border=#d4d4d8 text=#18181b muted=#52525b success=#10b981 warning=#d97706 danger=#dc2626

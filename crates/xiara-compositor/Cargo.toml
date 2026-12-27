@@ -1,0 +1,11 @@
+[package]
+name = "xiara-compositor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+xiara-lang = { path = "../xiara-lang" }
+xiara-render = { path = "../xiara-render" }
+xiara-vulkan = { path = "../xiara-vulkan" }
+xiara-display = { path = "../xiara-display" }

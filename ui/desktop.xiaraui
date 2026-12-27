@@ -1,0 +1,4 @@
+# XiaraOS Desktop Layer configuration (100% opaque, smooth gradient)
+desktop gradient=background,surface
+
+cursor size=20 color=text outline=background
