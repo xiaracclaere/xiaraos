@@ -1,5 +1,5 @@
 # XiaraOS Demo Windows, UI Elements Gallery & Menus Layer
-window id=welcome title="Welcome to XiaraOS" x=40 y=46 w=520 h=310 z=2 radius=12 element="assets/window.xiarauielement" resizable=true color=surface border=border title_color=titlebar text_color=text
+window id=welcome title="Welcome to XiaraOS" icon="welcome" x=40 y=46 w=520 h=310 z=2 radius=15 element="assets/window.xiarauielement" resizable=true open=false color=surface border=border title_color=titlebar text_color=text
   text "Smooth Rust Engine + Vulkan SDF + wlroots" x=22 y=50 color=accent
   text "LLR: Layer-by-Layer Rendering (front-to-back)" x=22 y=78 color=text
   text "SCM: Screen Cleaning Method (32x32 dirty tiles)" x=22 y=102 color=text
@@ -8,70 +8,85 @@ window id=welcome title="Welcome to XiaraOS" x=40 y=46 w=520 h=310 z=2 radius=12
     text "1. Mouse Pointer  2. Menu  3. Bar" x=14 y=34 color=text
     text "4. Windows (elements, Z-sorted)  5. Desktop" x=14 y=54 color=text
     text "F10: Theme | F11: Shader | F12: SCM | R-click: Menu" x=14 y=74 color=muted
-  element "Open Menu" src="assets/button.xiarauielement" x=22 y=250 w=128 h=40 text_color=on_accent action=toggle_window_menu
-  element "Show Popup" src="assets/button.xiarauielement" x=162 y=250 w=128 h=40 accent=#0284c7 text_color=on_accent action=toggle_popup
-  element "Dev Func" src="assets/button.xiarauielement" x=302 y=250 w=128 h=40 accent=success text_color=on_accent action=dev_hello
+  element "Open Menu" src="assets/button.xiarauielement" x=22 y=250 w=btn_w h=btn_h text_color=on_accent action=toggle_window_menu
+  element "Show Popup" src="assets/button.xiarauielement" x=162 y=250 w=btn_w h=btn_h accent=#0284c7 text_color=on_accent action=toggle_popup
+  element "Dev Func" src="assets/button.xiarauielement" x=302 y=250 w=btn_w h=btn_h accent=success text_color=on_accent action=dev_hello
 
-window id=gallery title="UI Elements Gallery" x=610 y=46 w=600 h=400 z=3 radius=12 element="assets/window.xiarauielement" resizable=true color=surface border=border title_color=titlebar text_color=text
+window id=gallery title="UI Elements Gallery" icon="gallery" x=610 y=46 w=600 h=400 z=3 radius=15 element="assets/window.xiarauielement" resizable=true open=false color=surface border=border title_color=titlebar text_color=text
   text "All elements below are binary .xiarauielement files:" x=22 y=48 color=muted
-  element "Resizable Card (9-slice)" id=gallery_card src="assets/card.xiarauielement" x=22 y=78 w=556 h=74 text_color=text action=dev_card_click
+  element "Card Element (Size Vars)" id=gallery_card src="assets/card.xiarauielement" x=22 y=78 w=card_w h=card_h text_color=text action=dev_card_click
   text "Input Box (click to type + grip to resize):" x=22 y=168 color=text
-  element "Type something..." id=gallery_input src="assets/input_box.xiarauielement" x=22 y=194 w=280 h=38 text_color=muted editable=true resizable=true action=dev_input_click
+  element "Type something..." id=gallery_input src="assets/input_box.xiarauielement" x=22 y=194 w=input_w h=input_h text_color=muted editable=true resizable=true action=dev_input_click
   text "Toggle (Fixed):" x=330 y=168 color=text
   element id=gallery_toggle src="assets/toggle_on.xiarauielement" x=330 y=199 action=dev_toggle_switch
   text "Badge:" x=420 y=168 color=text
-  element "XiaraUI" id=gallery_badge src="assets/badge.xiarauielement" x=420 y=199 w=104 h=28 text_color=on_accent action=dev_badge_click
-  text "Progress Bar (Resizable):" x=22 y=252 color=text
-  element id=gallery_progress src="assets/progress_bar.xiarauielement" x=22 y=278 w=556 h=16
+  element "XiaraUI" id=gallery_badge src="assets/badge.xiarauielement" x=420 y=199 w=badge_w h=badge_h text_color=on_accent action=dev_badge_click
+  text "Progress Bar (Size Vars):" x=22 y=252 color=text
+  element id=gallery_progress src="assets/progress_bar.xiarauielement" x=22 y=278 w=progress_w h=progress_h
   text "Your Pill Button (button.xiarauielement):" x=22 y=312 color=text
   element "Click Me" id=gallery_btn src="assets/button.xiarauielement" x=22 y=338 w=140 h=42 text_color=on_accent action=dev_hello
   text "Drag any window edge/corner or element grip!" x=186 y=350 color=muted
 
-window id=info title="Renderer Architecture" x=80 y=384 w=470 h=250 z=1 radius=12 element="assets/window.xiarauielement" resizable=true color=surface border=border title_color=titlebar text_color=text
+window id=info title="Renderer Architecture" icon="info" x=80 y=384 w=470 h=250 z=1 radius=15 element="assets/window.xiarauielement" resizable=true open=false color=surface border=border title_color=titlebar text_color=text
   text "Z-Order Occlusion Active" x=22 y=50 color=success
   text "Click this window to raise it above others." x=22 y=78 color=text
   text "Drag any titlebar to test SCM dirty tracking." x=22 y=104 color=text
   text "Zero transparency — pure opaque LLR layers." x=22 y=130 color=muted
   button "Switch Shader" x=22 y=190 w=146 h=34 radius=8 color=#0f766e hover=#14b8a6 text_color=on_accent action=cycle_shader
 
-menu id=apps_menu kind=apps x=12 y=290 w=240 radius=10 color=surface border=accent text_color=text visible=false
-  item "Welcome to XiaraOS" action=open_window:welcome
-  item "UI Elements Gallery" action=open_window:gallery
-  item "Renderer Architecture" action=open_window:info
-  item "Firefox Browser" action=launch_firefox
-  item "Thunar File Manager" action=launch_thunar
-  item "Geany Code Editor" action=launch_geany
-  item "Foot Terminal" action=launch_terminal
-  item "System Monitor (htop)" action=launch_htop
-  item "Galculator" action=launch_calculator
-  item "Ristretto Image Viewer" action=launch_ristretto
-  item "XiaraPaint (Qt6)" action=launch_paint
-  item "Power Options..." action=toggle_power_menu
+menu id=apps_menu kind=apps x=12 y=290 w=264 radius=10 color=surface border=accent text_color=text visible=false
+  item "Welcome to XiaraOS" icon="welcome" action=open_window:welcome
+  item "UI Elements Gallery" icon="gallery" action=open_window:gallery
+  item "Renderer Architecture" icon="info" action=open_window:info
+  item "Settings" icon="settings" action=open_window:settings
+  item "Firefox Browser" icon="firefox" action=launch_firefox
+  item "Thunar File Manager" icon="thunar" action=launch_thunar
+  item "Geany Code Editor" icon="geany" action=launch_geany
+  item "Foot Terminal" icon="terminal" action=launch_terminal
+  item "System Monitor (htop)" icon="htop" action=launch_htop
+  item "Galculator" icon="calculator" action=launch_calculator
+  item "Ristretto Image Viewer" icon="ristretto" action=launch_ristretto
+  item "XiaraPaint (Qt6)" icon="paint" action=launch_paint
+  item "Power Options..." icon="power" action=toggle_power_menu
 
-menu id=power_menu kind=power x=666 y=590 w=190 radius=10 color=surface border=#ef4444 text_color=text visible=false
-  item "Restart XiaraOS" action=restart
-  item "Shut Down" action=power_off
+menu id=power_menu kind=power x=666 y=590 w=210 radius=10 color=surface border=#ef4444 text_color=text visible=false
+  item "Restart XiaraOS" icon="restart" action=restart
+  item "Shut Down" icon="power" action=power_off
 
-menu id=ctx_menu kind=right_click x=120 y=390 w=210 radius=10 color=surface border=border text_color=text visible=false
-  item "Toggle Light/Dark" action=toggle_theme
-  item "Toggle Floating Bar" action=toggle_floating
-  item "Cycle Vulkan Shader" action=cycle_shader
-  item "Toggle SCM Debug" action=toggle_scm_debug
-  item "Show Notification" action=toggle_notification
-  item "Close Menu" action=close_menus
+menu id=display_menu kind=display x=748 y=320 w=230 radius=10 color=surface border=accent text_color=text visible=false
+  item "Auto (Match Screen)" icon="settings" action=set_resolution:auto
+  item "1920x1080 (16:9)" icon="settings" action=set_resolution:1920x1080
+  item "1600x900 (16:9)" icon="settings" action=set_resolution:1600x900
+  item "1280x720 (16:9)" icon="settings" action=set_resolution:1280x720
+  item "1440x900 (16:10)" icon="settings" action=set_resolution:1440x900
+  item "1280x800 (16:10)" icon="settings" action=set_resolution:1280x800
+  item "1600x1200 (4:3)" icon="settings" action=set_resolution:1600x1200
+  item "1280x960 (4:3)" icon="settings" action=set_resolution:1280x960
+  item "1024x768 (4:3)" icon="settings" action=set_resolution:1024x768
+  item "800x600 (4:3)" icon="settings" action=set_resolution:800x600
 
-menu id=win_menu kind=window x=100 y=340 w=196 radius=10 color=surface border=accent text_color=text visible=false
-  item "Show Popup" action=toggle_popup
-  item "Notify Desktop" action=toggle_notification
-  item "Close" action=close_menus
+menu id=ctx_menu kind=right_click x=120 y=390 w=236 radius=10 color=surface border=accent text_color=text visible=false
+  item "Settings" icon="settings" action=open_window:settings
+  item "Toggle Light/Dark" icon="settings" action=toggle_theme
+  item "Display Resolution..." icon="settings" action=toggle_display_menu
+  item "Toggle Floating Bar" icon="welcome" action=toggle_floating
+  item "Cycle Vulkan Shader" icon="info" action=cycle_shader
+  item "Toggle SCM Debug" icon="monitor" action=toggle_scm_debug
+  item "Show Notification" icon="gallery" action=toggle_notification
+  item "Close Menu" icon="power" action=close_menus
 
-menu id=notif_1 kind=notification x=950 y=24 w=300 radius=12 color=surface border=success text_color=text visible=false
+menu id=win_menu kind=window x=100 y=340 w=210 radius=10 color=surface border=accent text_color=text visible=false
+  item "Show Popup" icon="welcome" action=toggle_popup
+  item "Notify Desktop" icon="info" action=toggle_notification
+  item "Close" icon="power" action=close_menus
+
+menu id=notif_1 kind=notification x=950 y=24 w=320 h=96 radius=12 color=surface border=accent text_color=text visible=false
   text "XiaraOS Notification" x=16 y=12 color=success
   text "LLR + SCM + Vulkan running live!" x=16 y=36 color=text
-  button "Dismiss" x=212 y=56 w=72 h=26 radius=6 color=border hover=accent text_color=text action=toggle_notification
+  button "Dismiss" x=226 y=58 w=78 h=28 radius=8 color=surface hover=accent text_color=text action=toggle_notification
 
-menu id=popup_1 kind=popup x=450 y=220 w=380 h=170 radius=12 color=surface border=warning text_color=text visible=false
+menu id=popup_1 kind=popup x=450 y=220 w=380 h=170 radius=12 color=surface border=accent text_color=text visible=false
   text "XiaraOS Quick Popup" x=20 y=20 color=warning
   text "Menu Layer always draws above Bar," x=20 y=54 color=text
   text "Windows, and Desktop layers." x=20 y=76 color=text
-  button "Got it" x=140 y=118 w=100 h=32 radius=8 color=warning hover=#f59e0b text_color=on_accent action=toggle_popup
+  button "Got it" x=134 y=118 w=112 h=34 radius=8 color=accent hover=accent_hover text_color=on_accent action=toggle_popup

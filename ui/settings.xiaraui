@@ -1,0 +1,109 @@
+# XiaraOS Settings App — written purely in XiaraLang (.xiaraui)
+window id=settings title="XiaraOS Settings" icon="settings" x=260 y=56 w=settings_w h=settings_h z=4 radius=15 element="assets/window.xiarauielement" resizable=true open=false color=surface border=border title_color=titlebar text_color=text
+  # Left navigation sidebar
+  panel id=settings_sidebar x=16 y=46 w=sidebar_w h=page_h radius=10 color=background border=border
+    icon src="assets/settings.xiarauiicon" x=16 y=16 scale=1
+    text "Settings" x=40 y=16 color=accent
+    button "Appearance" x=12 y=50 w=152 h=34 radius=8 color=surface hover=accent text_color=text action=select_tab:settings:page:tab_appearance
+    button "Display" x=12 y=92 w=152 h=34 radius=8 color=surface hover=accent text_color=text action=select_tab:settings:page:tab_display
+    button "Desktop & Bar" x=12 y=134 w=152 h=34 radius=8 color=surface hover=accent text_color=text action=select_tab:settings:page:tab_desktop
+    button "Renderer" x=12 y=176 w=152 h=34 radius=8 color=surface hover=accent text_color=text action=select_tab:settings:page:tab_renderer
+    button "System" x=12 y=218 w=152 h=34 radius=8 color=surface hover=accent text_color=text action=select_tab:settings:page:tab_system
+    text "XiaraLang UI" x=16 y=366 color=muted
+
+  # Tab 1: Appearance
+  panel id=tab_appearance group=page visible=true x=204 y=46 w=page_w h=page_h radius=10 color=background border=border
+    text "Appearance" x=20 y=18 color=accent
+    text "Theme Mode" x=20 y=52 color=text
+    button "Dark (Gray)" x=20 y=76 w=136 h=32 radius=8 color=surface hover=accent text_color=text action=set_theme_dark
+    button "Light (White)" x=168 y=76 w=136 h=32 radius=8 color=surface hover=accent text_color=text action=set_theme_light
+    button "Toggle" x=316 y=76 w=116 h=32 radius=8 color=accent hover=accent_hover text_color=on_accent action=toggle_theme
+
+    text "Accent Color" x=20 y=126 color=text
+    button "Violet" x=20 y=150 w=82 h=32 radius=8 color=#5500ff hover=#6d28d9 text_color=on_accent action=set_accent:#5500ff
+    button "Ocean" x=110 y=150 w=82 h=32 radius=8 color=#0284c7 hover=#0ea5e9 text_color=on_accent action=set_accent:#0284c7
+    button "Emerald" x=200 y=150 w=86 h=32 radius=8 color=#059669 hover=#10b981 text_color=on_accent action=set_accent:#059669
+    button "Amber" x=294 y=150 w=82 h=32 radius=8 color=#d97706 hover=#f59e0b text_color=on_accent action=set_accent:#d97706
+    button "Rose" x=384 y=150 w=76 h=32 radius=8 color=#e11d48 hover=#f43f5e text_color=on_accent action=set_accent:#e11d48
+
+    text "Wallpaper Gradient" x=20 y=200 color=text
+    button "Default" x=20 y=224 w=140 h=32 radius=8 color=surface hover=accent text_color=text action=set_wallpaper:default
+    button "Midnight" x=170 y=224 w=140 h=32 radius=8 color=#0f172a hover=#1e293b text_color=on_accent action=set_wallpaper:midnight
+    button "Indigo" x=320 y=224 w=140 h=32 radius=8 color=#312e81 hover=#4338ca text_color=on_accent action=set_wallpaper:indigo
+    button "Emerald" x=20 y=264 w=140 h=32 radius=8 color=#065f46 hover=#047857 text_color=on_accent action=set_wallpaper:emerald
+    button "Sunset" x=170 y=264 w=140 h=32 radius=8 color=#9a3412 hover=#c2410c text_color=on_accent action=set_wallpaper:sunset
+    button "Slate" x=320 y=264 w=140 h=32 radius=8 color=#3f3f46 hover=#52525b text_color=on_accent action=set_wallpaper:slate
+
+    text "Background Overlay" x=20 y=314 color=text
+    button "Toggle Grid Pattern" x=20 y=338 w=200 h=34 radius=8 color=surface hover=accent text_color=text action=toggle_wallpaper_grid
+
+  # Tab 2: Display
+  panel id=tab_display group=page visible=false x=204 y=46 w=page_w h=page_h radius=10 color=background border=border
+    text "Display Resolution" x=20 y=18 color=accent
+    text "Automatic Scaling" x=20 y=50 color=text
+    element "Auto (Match Screen)" src="assets/button.xiarauielement" x=20 y=74 w=220 h=40 text_color=on_accent action=set_resolution:auto
+
+    text "Widescreen (16:9 / 16:10)" x=20 y=132 color=text
+    button "1920x1080" x=20 y=156 w=140 h=32 radius=8 color=surface hover=accent text_color=text action=set_resolution:1920x1080
+    button "1600x900" x=170 y=156 w=140 h=32 radius=8 color=surface hover=accent text_color=text action=set_resolution:1600x900
+    button "1280x720" x=320 y=156 w=140 h=32 radius=8 color=surface hover=accent text_color=text action=set_resolution:1280x720
+    button "1440x900" x=20 y=198 w=140 h=32 radius=8 color=surface hover=accent text_color=text action=set_resolution:1440x900
+    button "1280x800" x=170 y=198 w=140 h=32 radius=8 color=surface hover=accent text_color=text action=set_resolution:1280x800
+
+    text "Classic (4:3)" x=20 y=250 color=text
+    button "1600x1200" x=20 y=274 w=140 h=32 radius=8 color=surface hover=accent text_color=text action=set_resolution:1600x1200
+    button "1280x960" x=170 y=274 w=140 h=32 radius=8 color=surface hover=accent text_color=text action=set_resolution:1280x960
+    button "1024x768" x=320 y=274 w=140 h=32 radius=8 color=surface hover=accent text_color=text action=set_resolution:1024x768
+    button "800x600" x=20 y=316 w=140 h=32 radius=8 color=surface hover=accent text_color=text action=set_resolution:800x600
+
+  # Tab 3: Desktop & Bar
+  panel id=tab_desktop group=page visible=false x=204 y=46 w=page_w h=page_h radius=10 color=background border=border
+    text "Desktop & Bar" x=20 y=18 color=accent
+    text "App Bar Position" x=20 y=52 color=text
+    button "Bottom (Default)" x=20 y=76 w=164 h=34 radius=8 color=surface hover=accent text_color=text action=set_bar_position:bottom
+    button "Top of Screen" x=196 y=76 w=164 h=34 radius=8 color=surface hover=accent text_color=text action=set_bar_position:top
+
+    text "Floating Bar" x=20 y=130 color=text
+    button "Toggle Floating Bar" x=20 y=154 w=200 h=34 radius=8 color=accent hover=accent_hover text_color=on_accent action=toggle_floating
+
+    text "Mouse Cursor Size" x=20 y=208 color=text
+    button "Small (16px)" x=20 y=232 w=140 h=32 radius=8 color=surface hover=accent text_color=text action=set_cursor_size:16
+    button "Medium (20px)" x=170 y=232 w=140 h=32 radius=8 color=surface hover=accent text_color=text action=set_cursor_size:20
+    button "Large (26px)" x=320 y=232 w=140 h=32 radius=8 color=surface hover=accent text_color=text action=set_cursor_size:26
+
+    text "Quick Overlays" x=20 y=286 color=text
+    button "Show Notification" x=20 y=310 w=176 h=32 radius=8 color=surface hover=accent text_color=text action=toggle_notification
+    button "Show Popup" x=208 y=310 w=140 h=32 radius=8 color=surface hover=accent text_color=text action=toggle_popup
+
+  # Tab 4: Renderer
+  panel id=tab_renderer group=page visible=false x=204 y=46 w=page_w h=page_h radius=10 color=background border=border
+    text "Renderer & Vulkan" x=20 y=18 color=accent
+    text "Vulkan Shader Mode" x=20 y=52 color=text
+    button "0: Crisp Default" x=20 y=76 w=144 h=34 radius=8 color=#0f766e hover=#14b8a6 text_color=on_accent action=set_shader:0
+    button "1: Vivid Cool" x=172 y=76 w=140 h=34 radius=8 color=#0284c7 hover=#0ea5e9 text_color=on_accent action=set_shader:1
+    button "2: Warm Night" x=320 y=76 w=140 h=34 radius=8 color=#9a3412 hover=#c2410c text_color=on_accent action=set_shader:2
+
+    text "Screen Cleaning Method (SCM)" x=20 y=132 color=text
+    button "SCM Debug: ON" x=20 y=156 w=160 h=34 radius=8 color=#7c2d12 hover=#9a3412 text_color=#fed7aa action=set_scm_debug:on
+    button "SCM Debug: OFF" x=192 y=156 w=160 h=34 radius=8 color=surface hover=accent text_color=text action=set_scm_debug:off
+
+    text "Rendering Pipeline" x=20 y=214 color=text
+    text "LLR: Front-to-back opaque pixel drawing" x=20 y=240 color=muted
+    text "SCM: 32x32 dirty-tile incremental repaint" x=20 y=264 color=muted
+    text "Vulkan: SDF rounded corners & shaders" x=20 y=288 color=muted
+    text "Shortcuts: F10 Theme | F11 Shader | F12 SCM" x=20 y=322 color=muted
+
+  # Tab 5: System
+  panel id=tab_system group=page visible=false x=204 y=46 w=page_w h=page_h radius=10 color=background border=border
+    text "About XiaraOS" x=20 y=18 color=accent
+    text "OS: XiaraOS Beta v0.2" x=20 y=54 color=text
+    text "Kernel: Linux 6.12 LTS" x=20 y=78 color=text
+    text "UI Engine: XiaraUI (Rust + Vulkan)" x=20 y=102 color=text
+    text "UI Language: XiaraLang (.xiaraui)" x=20 y=126 color=text
+    text "Compositor: wlroots 0.20 (Wayland)" x=20 y=150 color=text
+    text "Packages: Pacman + Flatpak" x=20 y=174 color=text
+    text "Windows: 15px SDF radius, server-side" x=20 y=198 color=muted
+
+    text "Power Controls" x=20 y=250 color=text
+    button "Restart XiaraOS" x=20 y=276 w=168 h=36 radius=8 color=#b45309 hover=#d97706 text_color=on_accent action=restart
+    button "Shut Down" x=200 y=276 w=156 h=36 radius=8 color=#991b1b hover=#dc2626 text_color=on_accent action=power_off

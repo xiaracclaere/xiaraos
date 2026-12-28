@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub use ast::{
-    Color, NodeKind, PropValue, ThemeColors, UiDocument, UiNode, PLACEHOLDER_ACCENT,
+    Color, NodeKind, PropValue, SizeVars, ThemeColors, UiDocument, UiNode, PLACEHOLDER_ACCENT,
     PLACEHOLDER_ACCENT_BORDER, PLACEHOLDER_BACKGROUND, PLACEHOLDER_BORDER, PLACEHOLDER_SURFACE,
     PLACEHOLDER_TEXT, PLACEHOLDER_TITLEBAR,
 };
@@ -241,5 +241,21 @@ element "Run" src="assets/button.xiarauielement" color=accent border=$border
         for mode in [ResizeMode::DevDecide, ResizeMode::Fixed, ResizeMode::Resizable] {
             assert_eq!(ResizeMode::from_flags(mode.to_flags()), mode);
         }
+    }
+
+    #[test]
+    fn parses_size_variables_and_resolves_props() {
+        let src = r#"
+sizes btn_w=160 btn_h=44 custom_w=btn_w
+element "Go" src="assets/button.xiarauielement" w=btn_w h=$btn_h
+"#;
+        let doc = parse_str(src).unwrap();
+        assert_eq!(doc.nodes[0].kind, NodeKind::Size);
+        let mut sizes = SizeVars::default();
+        sizes.apply_node(&doc.nodes[0]);
+        assert_eq!(sizes.resolve("btn_w"), Some(160));
+        assert_eq!(sizes.resolve("custom_w"), Some(160));
+        assert_eq!(doc.nodes[1].prop_i32_sized("w", &sizes), Some(160));
+        assert_eq!(doc.nodes[1].prop_i32_sized("h", &sizes), Some(44));
     }
 }

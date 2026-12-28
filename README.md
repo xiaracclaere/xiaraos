@@ -1,20 +1,23 @@
-# XiaraOS — Beta v0.1
+# XiaraOS — Beta v0.2
 
 **XiaraOS** is an open-source, custom Linux-kernel-based operating system (not a distro) powered by **XiaraUI** — a pure-Rust pixel rendering engine using **Layer-by-Layer Rendering (LLR)** and the **Screen Cleaning Method (SCM)**, **Vulkan** compute shaders for styling and rounded corners, and **wlroots** for display output and Wayland `xdg-shell` app embedding.
 
 Both **XiaraOS** and **XiaraUI** live in this repository.
 
-## What's Included in Beta v0.1
+## What's Included in Beta v0.2
 
 - **Custom Linux 6.12 LTS Kernel** (`os/kernel/xiara_x86_64.config`) with `CONFIG_USER_NS`, `CONFIG_OVERLAY_FS`, `CONFIG_VIRTIO_GPU`, `CONFIG_VIRTIO_BLK`, `CONFIG_VIRTIO_NET`, `CONFIG_VIRTIO_INPUT`, and `CONFIG_UNIX98_PTYS`.
-- **PID 1 Init (`crates/xiara-init`)** in Rust: mounts `/proc`, `/sys`, `/dev`, `/dev/pts`, `/dev/shm`, `/run`, `/tmp`, merges bundled apps via read-only `overlayfs` + `switch_root` onto `tmpfs`, starts `seatd`, launches `/bin/xiaraui`, and performs real ACPI poweroff/reboot.
-- **XiaraUI Engine & Compositor** (`crates/README.md`):
+- **PID 1 Init (`crates/xiara-init`)** in Rust: mounts `/proc`, `/sys`, `/dev`, `/dev/pts`, `/dev/shm`, `/run`, `/tmp`, merges bundled apps via `overlayfs`, persists packages/data on an 8 GiB `xiara-data.ext4` disk, starts `seatd`, launches `/bin/xiaraui`, and performs real ACPI poweroff/reboot.
+- **Pacman & Flatpak Persistence**: Bundled `pacman`, `flatpak`, and Arch keyring support with persistent `/usr`, `/lib64`, `/etc`, and `/var` overlays plus automatic `.desktop` app discovery synced into both the Apps Menu and App Bar.
+- **Native XiaraOS Settings App** (`ui/settings.xiaraui`): Written purely in XiaraLang with tabbed panels (**Appearance**, **Display**, **Desktop & Bar**, **Renderer**, **System**), dynamic `accent_hover`, wallpaper presets, cursor sizing, and top/bottom App Bar positioning.
+- **Auto & Standard Display Resolutions**: DRM master-FD auto-resolution matching live QEMU window/screen resizes (`-device virtio-gpu-pci,edid=on -display gtk,zoom-to-fit=on`) plus standard 16:9, 16:10, and 4:3 modes.
+- **Global No-CSD Enforcement**: `xdg-shell` v5 (`wm_capabilities = 0`), `xdg-decoration-v1` server-side mode, extended `libxiara_nocsd.so` (`os/nocsd/xiara_nocsd.c` for GTK3/GTK4, libadwaita, and libdecor), and GTK/VS Code/Electron Wayland configs so external apps only use XiaraOS window controls.
+- **XiaraUI Engine & Graphics Polish** (`crates/README.md`):
   - **LLR** front-to-back layer order: `Mouse → Menu → Bar → Windows → Desktop`
   - **SCM** `32×32` dirty-tile tracking to skip unchanged pixels
   - **Vulkan** compute shader (`shaders/style.comp`) for anti-aliased SDF rounded corners, borders, and shader modes
-  - **wlroots-0.20** C bridge (`crates/xiara-display/csrc/wlr_bridge.c`) with direct Linux `evdev` input (including virtual `wlr_keyboard` on `seat0`) and Wayland `xdg-shell` app embedding
-  - **`libxiara_nocsd.so`** (`os/nocsd/xiara_nocsd.c`) blocking client-side window controls/CSD titlebars on GTK3 apps so only XiaraOS controls are shown
-  - **`.xiaraui` Language & Binary Assets** (`ui/README.md`): simple declarative UI language, dark (gray) & light (white) themes, resizable `.xiarauielement` widgets with live resize grips, responsive layouts, 8-direction window resizing with automatic minimum sizes, working Minimize/Maximize/Close window controls, working Input Box, dedicated Apps & Power menus
+  - Smooth anti-aliased SDF vector icons, 15px SDF window border radius with top-left app icons, and 9 smooth SDF cursors (`Default`, `Text_Select`, `Click`, `Diagonal`, `Diagonal_2`, `Horizontal`, `Vertical`, `Loading`, `Loading_Bg`)
+  - **`.xiaraui` Language & Binary Assets** (`ui/README.md`): global `sizes` variables, dark (gray) & light (white) themes, dynamic `accent_hover`, tabbed panels, resizable windows (8 directions with min sizes) and editable text areas (with resize grip), streamlined App Bar with hover name tooltips, click-toggle inline Power submenu, hover/pressed button & element states, dynamic overlay re-centering, and clean desktop startup (no auto-opened windows)
 - **Bundled Apps** (`os/scripts/build-apps-img.sh` → `xiara-apps.ext4`):
   - Mozilla Firefox (configured with no client window controls)
   - Thunar File Manager
@@ -33,7 +36,7 @@ Requires Fedora (or Toolbox container `xiara-dev` on Silverblue).
 # 1. Provision dev environment (creates Toolbox xiara-dev)
 make setup
 
-# 2. Run unit tests (22 tests)
+# 2. Run unit tests (31 tests)
 make test
 
 # 3. Run XiaraUI nested in your current Wayland desktop

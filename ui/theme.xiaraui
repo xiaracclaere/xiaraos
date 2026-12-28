@@ -2,3 +2,6 @@
 theme dark default accent=#5500ff accent_border=#3901a8 on_accent=#ffffff background=#1c1c1e surface=#2c2c2e titlebar=#232326 border=#3f3f46 text=#f8fafc muted=#a1a1aa success=#10b981 warning=#f59e0b danger=#ef4444
 
 theme light accent=#5500ff accent_border=#3901a8 on_accent=#ffffff background=#f4f4f5 surface=#ffffff titlebar=#e4e4e7 border=#d4d4d8 text=#18181b muted=#52525b success=#10b981 warning=#d97706 danger=#dc2626
+
+# Global Size Variables (usable on all elements, buttons, panels, bars, menus, and windows)
+sizes btn_w=128 btn_h=40 card_w=556 card_h=74 input_w=280 input_h=38 badge_w=104 badge_h=28 progress_w=556 progress_h=16 bar_h=44 menu_w=264 win_w=520 win_h=310 settings_w=700 settings_h=460 sidebar_w=176 page_w=480 page_h=396

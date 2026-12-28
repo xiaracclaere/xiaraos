@@ -62,6 +62,9 @@ struct XiaraInputResultC {
     surface_y: f64,
     focused_client_id: u32,
     close_client_id: u32,
+    req_width: i32,
+    req_height: i32,
+    req_res_change: i32,
 }
 
 type FrameCb = extern "C" fn(*mut c_void, u32, u32, *mut XiaraFrameOut);
@@ -116,6 +119,7 @@ pub struct InputResult {
     pub surface_y: f64,
     pub focused_client_id: u32,
     pub close_client_id: u32,
+    pub req_resolution: Option<(i32, i32)>,
 }
 
 #[derive(Debug, Clone)]
@@ -266,6 +270,15 @@ pub fn run_display<H: DisplayHandler>(handler: &mut H) -> Result<(), String> {
         out.surface_y = r.surface_y;
         out.focused_client_id = r.focused_client_id;
         out.close_client_id = r.close_client_id;
+        if let Some((w, h)) = r.req_resolution {
+            out.req_width = w;
+            out.req_height = h;
+            out.req_res_change = 1;
+        } else {
+            out.req_width = 0;
+            out.req_height = 0;
+            out.req_res_change = 0;
+        }
     }
 
     extern "C" fn client_trampoline<H2: DisplayHandler>(

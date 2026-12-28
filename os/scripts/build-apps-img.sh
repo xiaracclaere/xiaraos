@@ -33,10 +33,13 @@ if [[ -x /usr/bin/bwrap ]]; then
   cp -a /usr/bin/bwrap "${APPS}/usr/bin/bwrap"
 fi
 
-# 2. Copy popular desktop apps and essential CLI utilities for Foot Terminal
+# 2. Copy popular desktop apps, package managers (pacman, flatpak), and essential CLI utilities for Foot Terminal
 for bin in \
   foot htop geany thunar galculator ristretto \
+  pacman pacman-key flatpak ostree xdg-dbus-proxy \
+  gpg gpgconf gpg-agent gpgv gpg-connect-agent dirmngr bsdtar \
   bash ls cat pwd cp mv rm mkdir rmdir echo head tail grep find uname \
+  sed awk tr cut basename dirname readlink install chown \
   ps free df ip curl clear tput env id whoami touch chmod ln wc sort less which; do
   src="$(command -v "${bin}" 2>/dev/null || true)"
   if [[ -n "${src}" && -f "${src}" ]]; then
@@ -52,7 +55,7 @@ fi
 copy_deps() {
   local target="$1"
   [[ -e "${target}" ]] || return 0
-  ldd "${target}" 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i ~ /^\//) print $i}' | sort -u | while read -r lib; do
+  (ldd "${target}" 2>/dev/null || true) | awk '{for(i=1;i<=NF;i++) if($i ~ /^\//) print $i}' | sort -u | while read -r lib; do
     if [[ -f "${lib}" ]]; then
       local dir
       dir="$(dirname "${lib}")"
@@ -142,7 +145,7 @@ for so in "${APPS}"/usr/lib64/*.so* "${APPS}"/lib64/*.so*; do
   [[ -f "${so}" ]] && copy_deps "${so}"
 done
 
-# 7. GLib schemas, Fontconfig, fonts, icons, app data, terminfo, MIME, TLS root certs
+# 7. GLib schemas, Fontconfig, fonts, icons, app data, terminfo, MIME, TLS root certs, pacman keyrings
 for dir in \
   /usr/share/glib-2.0/schemas \
   /etc/fonts \
@@ -156,13 +159,55 @@ for dir in \
   /usr/share/terminfo/f \
   /usr/share/terminfo/x \
   /usr/lib/locale/C.utf8 \
+  /usr/share/pacman/keyrings \
   /etc/pki/ca-trust/extracted/pem \
-  /etc/pki/tls/certs; do
+  /etc/pki/tls/certs \
+  /etc/flatpak \
+  /usr/share/flatpak; do
   if [[ -d "${dir}" ]]; then
     mkdir -p "${APPS}$(dirname "${dir}")"
     cp -a "${dir}" "${APPS}${dir}"
   fi
 done
+mkdir -p "${APPS}/etc/pacman.d/gnupg" "${APPS}/var/lib/pacman" "${APPS}/var/cache/pacman/pkg" "${APPS}/var/lib/flatpak" "${APPS}/var/log" "${APPS}/var/tmp" "${APPS}/usr/lib"
+if [[ -f /etc/pacman.d/mirrorlist ]]; then
+  cp -a /etc/pacman.d/mirrorlist "${APPS}/etc/pacman.d/mirrorlist"
+fi
+# Copy only world-readable public Arch Linux keyring files (never private keys)
+for kf in pubring.gpg trustdb.gpg gpg.conf gpg-agent.conf .gpg-v21-migrated; do
+  if [[ -f "/etc/pacman.d/gnupg/${kf}" && -r "/etc/pacman.d/gnupg/${kf}" ]]; then
+    cp -a "/etc/pacman.d/gnupg/${kf}" "${APPS}/etc/pacman.d/gnupg/${kf}"
+  fi
+done
+if [[ -f /etc/pacman.conf ]]; then
+  cp -a /etc/pacman.conf "${APPS}/etc/pacman.conf"
+  sed -i '/^\[options\]/a \
+NoExtract = bin bin/* sbin sbin/* lib64 lib64/* usr/lib64 usr/lib64/* usr/sbin usr/sbin/*\n\
+NoExtract = usr/lib/libc.so.6 usr/lib/ld-linux-x86-64.so.2\n\
+NoExtract = etc/hosts etc/resolv.conf etc/nsswitch.conf etc/mtab etc/passwd etc/group etc/shadow etc/gshadow etc/machine-id etc/shells etc/profile etc/pacman.conf etc/pacman.d/*\n\
+NoExtract = usr/bin/bash usr/bin/sh usr/bin/pacman usr/bin/pacman-key usr/bin/flatpak usr/bin/bwrap usr/bin/foot usr/bin/firefox usr/bin/thunar usr/bin/geany usr/bin/htop usr/bin/galculator usr/bin/ristretto' "${APPS}/etc/pacman.conf"
+fi
+# Wrap /usr/bin/pacman so -S/-U installs pass --overwrite '*' for pre-bundled shared files
+if [[ -f "${APPS}/usr/bin/pacman" && ! -L "${APPS}/usr/bin/pacman" ]]; then
+  mv "${APPS}/usr/bin/pacman" "${APPS}/usr/lib64/pacman.bin"
+  cat > "${APPS}/usr/bin/pacman" <<'EOF'
+#!/bin/sh
+has_overwrite=0
+has_sync=0
+for arg in "$@"; do
+  case "$arg" in
+    --overwrite|--overwrite=*) has_overwrite=1 ;;
+    -S*|-U*) has_sync=1 ;;
+  esac
+done
+if [ "$has_sync" -eq 1 ] && [ "$has_overwrite" -eq 0 ]; then
+  exec /usr/lib64/pacman.bin --overwrite '*' --assume-installed filesystem "$@"
+else
+  exec /usr/lib64/pacman.bin "$@"
+fi
+EOF
+  chmod 755 "${APPS}/usr/bin/pacman"
+fi
 
 if [[ -d /usr/share/icons/Adwaita ]]; then
   mkdir -p "${APPS}/usr/share/icons/Adwaita"
@@ -185,13 +230,14 @@ if [[ -d /etc/ssl ]]; then
   cp -aL /etc/ssl/. "${APPS}/etc/ssl/" 2>/dev/null || true
 fi
 
-# 8. Minimal networking / DNS / shell / machine-id configs (QEMU SLIRP DNS = 10.0.2.3)
+# 8. Minimal networking / DNS / shell / machine-id / mtab configs (QEMU SLIRP DNS = 10.0.2.3)
 printf 'hosts: files dns\n' > "${APPS}/etc/nsswitch.conf"
 printf '127.0.0.1 localhost\n::1 localhost\n' > "${APPS}/etc/hosts"
 printf 'nameserver 10.0.2.3\n' > "${APPS}/etc/resolv.conf"
 printf '/bin/sh\n/usr/bin/bash\n' > "${APPS}/etc/shells"
 printf 'a1b2c3d4e5f647890abcdef123456789\n' > "${APPS}/etc/machine-id"
-printf "export PS1='xiara@XiaraOS:\\w\\$ '\nexport PATH='/usr/bin:/bin'\n" > "${APPS}/etc/profile"
+ln -sf /proc/self/mounts "${APPS}/etc/mtab"
+printf "export PS1='xiara@XiaraOS:\\w\\$ '\nexport PATH='/usr/local/bin:/usr/bin:/bin'\nexport XDG_CONFIG_HOME='/tmp/home/.config'\nexport GTK_CSD=0\nexport QT_WAYLAND_DISABLE_WINDOWDECORATION=1\nexport SDL_VIDEO_WAYLAND_ALLOW_LIBDECOR=0\nexport ELECTRON_OZONE_PLATFORM_HINT=wayland\n[ -f /usr/lib64/libxiara_nocsd.so ] && export LD_PRELOAD=/usr/lib64/libxiara_nocsd.so\n" > "${APPS}/etc/profile"
 
 # 9. Build ext4 disk image
 chmod -R u+w "${APPS}" 2>/dev/null || true

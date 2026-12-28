@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use xiara_lang::{
-    Color, ElementEventKind, NodeKind, ResizeMode, ThemeColors, UiDocument, UiElementBinary,
-    UiIconBinary, UiNode,
+    Color, ElementEventKind, NodeKind, ResizeMode, SizeVars, ThemeColors, UiDocument,
+    UiElementBinary, UiIconBinary, UiNode,
 };
 
 use crate::font;
@@ -15,6 +15,51 @@ pub const fn opaque(c: Color) -> Color {
     Color::rgb(c.r, c.g, c.b)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CursorKind {
+    #[default]
+    Default,
+    TextSelect,
+    Click,
+    Diagonal,
+    Diagonal2,
+    Horizontal,
+    Vertical,
+    Loading,
+    LoadingBg,
+}
+
+impl CursorKind {
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "default" | "arrow" => Some(Self::Default),
+            "text_select" | "textselect" | "text" | "ibeam" => Some(Self::TextSelect),
+            "click" | "pointer" | "hand" => Some(Self::Click),
+            "diagonal" | "nwse" | "nwse_resize" => Some(Self::Diagonal),
+            "diagonal_2" | "diagonal2" | "nesw" | "nesw_resize" => Some(Self::Diagonal2),
+            "horizontal" | "ew" | "ew_resize" => Some(Self::Horizontal),
+            "vertical" | "ns" | "ns_resize" => Some(Self::Vertical),
+            "loading" | "wait" | "busy" => Some(Self::Loading),
+            "loading_bg" | "loadingbg" | "progress" => Some(Self::LoadingBg),
+            _ => None,
+        }
+    }
+
+    pub const fn as_name(self) -> &'static str {
+        match self {
+            Self::Default => "Default",
+            Self::TextSelect => "Text_Select",
+            Self::Click => "Click",
+            Self::Diagonal => "Diagonal",
+            Self::Diagonal2 => "Diagonal_2",
+            Self::Horizontal => "Horizontal",
+            Self::Vertical => "Vertical",
+            Self::Loading => "Loading",
+            Self::LoadingBg => "Loading_Bg",
+        }
+    }
+}
+
 /// 1. Mouse Pointer Layer
 #[derive(Debug, Clone)]
 pub struct MouseLayer {
@@ -23,6 +68,10 @@ pub struct MouseLayer {
     pub size: i32,
     pub color: Color,
     pub outline: Color,
+    pub kind: CursorKind,
+    pub forced_kind: Option<CursorKind>,
+    pub loading_bg_active: bool,
+    pub anim_phase: f32,
 }
 
 impl Default for MouseLayer {
@@ -33,13 +82,23 @@ impl Default for MouseLayer {
             size: 20,
             color: Color::rgb(248, 250, 252),
             outline: Color::rgb(15, 23, 42),
+            kind: CursorKind::Default,
+            forced_kind: None,
+            loading_bg_active: false,
+            anim_phase: 0.0,
         }
     }
 }
 
 impl MouseLayer {
     pub fn bounds(&self) -> Rect {
-        Rect::new(self.x - 2, self.y - 2, self.size + 6, self.size + 6)
+        let pad = self.size / 2 + 8;
+        Rect::new(
+            self.x - pad,
+            self.y - pad,
+            self.size * 2 + 16,
+            self.size * 2 + 16,
+        )
     }
 }
 
@@ -58,6 +117,8 @@ pub struct TextItem {
 #[derive(Debug, Clone)]
 pub struct ButtonItem {
     pub label: String,
+    pub icon: Option<String>,
+    pub tooltip: Option<String>,
     pub rect: Rect,
     pub orig_rect: Rect,
     pub responsive: bool,
@@ -67,6 +128,7 @@ pub struct ButtonItem {
     pub text_color: Color,
     pub action: String,
     pub hovered: bool,
+    pub pressed: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -91,11 +153,13 @@ pub struct ElementWidget {
     pub color_overrides: ThemeColors,
     pub border_color: Option<Color>,
     pub tint: Option<Color>,
+    pub hovered: bool,
+    pub pressed: bool,
 }
 
 impl ElementWidget {
     pub fn resize_handle_rect(&self, ox: i32, oy: i32) -> Rect {
-        if !self.resizable || self.is_window_skin {
+        if !self.editable || !self.resizable || self.is_window_skin {
             return Rect::new(0, 0, 0, 0);
         }
         Rect::new(
@@ -175,6 +239,9 @@ impl IconWidget {
 
 #[derive(Debug, Clone)]
 pub struct PanelItem {
+    pub id: String,
+    pub tab_group: Option<String>,
+    pub visible: bool,
     pub rect: Rect,
     pub orig_rect: Rect,
     pub responsive: bool,
@@ -191,6 +258,7 @@ pub struct PanelItem {
 pub struct MenuItemEntry {
     pub label: String,
     pub action: String,
+    pub icon: Option<String>,
     pub hovered: bool,
 }
 
@@ -212,12 +280,37 @@ pub struct MenuPanel {
 
 impl MenuPanel {
     pub fn item_rect(&self, index: usize) -> Rect {
-        Rect::new(
-            self.rect.x + 6,
-            self.rect.y + 8 + (index as i32) * 30,
-            self.rect.w - 12,
-            28,
-        )
+        if self.items.len() > 18 {
+            let rows = (self.items.len() + 1) / 2;
+            let col = index / rows;
+            let row = index % rows;
+            let col_w = (self.rect.w - 18) / 2;
+            Rect::new(
+                self.rect.x + 6 + (col as i32) * (col_w + 6),
+                self.rect.y + 8 + (row as i32) * 30,
+                col_w,
+                28,
+            )
+        } else {
+            Rect::new(
+                self.rect.x + 6,
+                self.rect.y + 8 + (index as i32) * 30,
+                self.rect.w - 12,
+                28,
+            )
+        }
+    }
+
+    pub fn layout_above_bar(&mut self, _screen_w: i32, screen_h: i32) {
+        if self.items.len() > 18 {
+            let rows = ((self.items.len() + 1) / 2) as i32;
+            self.rect.w = 500;
+            self.rect.h = 16 + rows * 30;
+        } else {
+            self.rect.w = 264;
+            self.rect.h = 16 + (self.items.len() as i32) * 30;
+        }
+        self.rect.y = (screen_h - 52 - self.rect.h).max(12);
     }
 }
 
@@ -227,6 +320,7 @@ pub struct MenuLayer {
     pub right_click_menu: Option<MenuPanel>,
     pub apps_menu: Option<MenuPanel>,
     pub power_menu: Option<MenuPanel>,
+    pub display_menu: Option<MenuPanel>,
     pub window_menus: Vec<MenuPanel>,
     pub notifications: Vec<MenuPanel>,
     pub popups: Vec<MenuPanel>,
@@ -277,6 +371,7 @@ impl ResizeEdges {
 pub struct WindowItem {
     pub id: String,
     pub title: String,
+    pub icon: Option<String>,
     pub rect: Rect,
     pub orig_size: (i32, i32),
     pub z: i32,
@@ -662,6 +757,7 @@ pub enum ActionResult {
     CloseClient(u32),
     PowerOff,
     Restart,
+    SetResolution(i32, i32),
     Quit,
 }
 
@@ -671,8 +767,14 @@ pub struct Scene {
     pub width: usize,
     pub height: usize,
     pub themes: BTreeMap<String, ThemeColors>,
+    pub sizes: SizeVars,
     pub active_theme: String,
     pub theme: ThemeColors,
+    pub accent_override: Option<Color>,
+    pub wallpaper_override: Option<Vec<Color>>,
+    pub wallpaper_grid_override: Option<bool>,
+    pub cursor_size_override: Option<i32>,
+    pub bar_top_override: Option<bool>,
     pub mouse: MouseLayer,
     pub menu: MenuLayer,
     pub bar: BarLayer,
@@ -683,6 +785,7 @@ pub struct Scene {
     pub shader_mode: u32,
     pub focused_input: Option<String>,
     pub focused_client: Option<u32>,
+    pub bar_tooltip: Option<(String, Rect)>,
     drag: Option<DragState>,
     resize: Option<ResizeState>,
     element_resize: Option<ElementResizeState>,
@@ -698,8 +801,14 @@ impl Scene {
             width,
             height,
             themes,
+            sizes: SizeVars::default(),
             active_theme: "dark".to_string(),
             theme: ThemeColors::dark_gray(),
+            accent_override: None,
+            wallpaper_override: None,
+            wallpaper_grid_override: None,
+            cursor_size_override: None,
+            bar_top_override: None,
             mouse: MouseLayer::default(),
             menu: MenuLayer::default(),
             bar: BarLayer::default(),
@@ -710,6 +819,7 @@ impl Scene {
             shader_mode: 0,
             focused_input: None,
             focused_client: None,
+            bar_tooltip: None,
             drag: None,
             resize: None,
             element_resize: None,
@@ -734,7 +844,40 @@ impl Scene {
         self.width = width;
         self.height = height;
         self.layout_bars();
+        let (bar_h, app_bar_top) = self
+            .bar
+            .app_bar
+            .as_ref()
+            .map(|b| (b.rect.h, b.position_top))
+            .unwrap_or((44, false));
+        let top_inset = if app_bar_top { bar_h } else { 0 };
+        let sw = width as i32;
+        let sh = height as i32;
+        let usable_h = (sh - bar_h).max(160);
+        for w in &mut self.windows.windows {
+            if w.maximized {
+                w.rect = Rect::new(0, top_inset, sw, usable_h);
+                w.sync_skin_rect();
+                w.reflow_children();
+            } else {
+                let (min_w, min_h) = w.min_size();
+                let max_w = (sw - 16).max(200);
+                let max_h = (usable_h - 16).max(140);
+                let nw = w.rect.w.min(max_w).max(min_w.min(max_w));
+                let nh = w.rect.h.min(max_h).max(min_h.min(max_h));
+                let nx = w.rect.x.clamp(0, (sw - nw).max(0));
+                let ny = w.rect.y.clamp(top_inset, (top_inset + usable_h - nh).max(top_inset));
+                if (nx, ny, nw, nh) != (w.rect.x, w.rect.y, w.rect.w, w.rect.h) {
+                    w.rect = Rect::new(nx, ny, nw, nh);
+                    w.sync_skin_rect();
+                    w.reflow_children();
+                }
+            }
+        }
+        self.mouse.x = self.mouse.x.clamp(0, width.saturating_sub(1) as i32);
+        self.mouse.y = self.mouse.y.clamp(0, height.saturating_sub(1) as i32);
         self.dirty.resize(width, height);
+        self.dirty.mark_all_dirty();
     }
 
     pub fn apply_document(&mut self, doc: &UiDocument) {
@@ -748,15 +891,20 @@ impl Scene {
             .insert("dark".to_string(), ThemeColors::dark_gray());
         self.themes
             .insert("light".to_string(), ThemeColors::light_white());
+        self.sizes = SizeVars::default();
 
         self.menu = MenuLayer::default();
         self.bar = BarLayer::default();
         self.windows = WindowsLayer::default();
         self.desktop = DesktopLayer::default();
+        self.bar_tooltip = None;
         let base_dir = doc.base_dir.as_deref();
 
-        // Pass 1: collect named theme definitions (`theme dark default ...`, `theme light ...`).
+        // Pass 1: collect named theme definitions (`theme dark default ...`, `theme light ...`) and size vars.
         for node in &doc.nodes {
+            if node.kind == NodeKind::Size {
+                self.sizes.apply_node(node);
+            }
             if node.kind == NodeKind::Theme {
                 let name = node
                     .prop_str("name")
@@ -781,17 +929,23 @@ impl Scene {
                 }
             }
         }
-        let theme = self
+        let mut theme = self
             .themes
             .get(&self.active_theme)
             .cloned()
             .unwrap_or_else(ThemeColors::dark_gray);
+        if let Some(acc) = self.accent_override {
+            let acc = opaque(acc);
+            theme.accent = acc;
+            theme.accent_border = ThemeColors::darken(acc, 0.66);
+        }
         self.theme = theme.clone();
+        let sizes = self.sizes.clone();
 
         // Pass 2: build the 5 LLR layers.
         for node in &doc.nodes {
             match node.kind {
-                NodeKind::Theme => {}
+                NodeKind::Theme | NodeKind::Size => {}
                 NodeKind::Desktop => {
                     if let Some(grad) = node.prop_gradient_themed("gradient", &theme) {
                         self.desktop.gradient = grad.into_iter().map(opaque).collect();
@@ -804,7 +958,7 @@ impl Scene {
                     }
                 }
                 NodeKind::Cursor => {
-                    if let Some(sz) = node.prop_i32("size") {
+                    if let Some(sz) = node.prop_i32_sized("size", &sizes) {
                         self.mouse.size = sz.max(12);
                     }
                     if let Some(c) = node.prop_color_themed("color", &theme) {
@@ -813,9 +967,15 @@ impl Scene {
                     if let Some(o) = node.prop_color_themed("outline", &theme) {
                         self.mouse.outline = opaque(o);
                     }
+                    if let Some(kind_name) = node.prop_str("kind") {
+                        self.mouse.forced_kind = CursorKind::from_name(kind_name);
+                        if let Some(k) = self.mouse.forced_kind {
+                            self.mouse.kind = k;
+                        }
+                    }
                 }
                 NodeKind::Bar => {
-                    let bar = parse_bar(node, self.width, self.height, base_dir, &theme);
+                    let bar = parse_bar(node, self.width, self.height, base_dir, &theme, &sizes);
                     if bar.is_floating {
                         self.bar.floating_bar = Some(bar);
                     } else {
@@ -825,14 +985,15 @@ impl Scene {
                 NodeKind::Window => {
                     self.windows
                         .windows
-                        .push(parse_window(node, base_dir, &theme));
+                        .push(parse_window(node, base_dir, &theme, &sizes));
                 }
                 NodeKind::Menu => {
-                    let menu = parse_menu(node, base_dir, &theme);
+                    let menu = parse_menu(node, base_dir, &theme, &sizes);
                     match node.prop_str("kind").unwrap_or("right_click") {
                         "right_click" => self.menu.right_click_menu = Some(menu),
                         "apps" => self.menu.apps_menu = Some(menu),
                         "power" => self.menu.power_menu = Some(menu),
+                        "display" => self.menu.display_menu = Some(menu),
                         "window" => self.menu.window_menus.push(menu),
                         "notification" => self.menu.notifications.push(menu),
                         "popup" => self.menu.popups.push(menu),
@@ -840,7 +1001,7 @@ impl Scene {
                     }
                 }
                 NodeKind::Element => {
-                    if let Some(el) = parse_element(node, base_dir, &theme) {
+                    if let Some(el) = parse_element(node, base_dir, &theme, &sizes) {
                         self.windows.top_elements.push(el);
                     }
                 }
@@ -853,15 +1014,38 @@ impl Scene {
             }
         }
 
+        if let Some(ref grad) = self.wallpaper_override {
+            self.desktop.gradient = grad.clone();
+        }
+        if let Some(grid) = self.wallpaper_grid_override {
+            self.desktop.pattern_grid = grid;
+        }
+        if let Some(sz) = self.cursor_size_override {
+            self.mouse.size = sz.clamp(12, 36);
+        }
+        if let Some(top) = self.bar_top_override {
+            if let Some(ref mut ab) = self.bar.app_bar {
+                ab.position_top = top;
+            }
+        }
+
         self.windows.sort_front_to_back();
         self.layout_bars();
         self.dirty.mark_all_dirty();
     }
 
     fn layout_bars(&mut self) {
+        let app_bar_top = self
+            .bar
+            .app_bar
+            .as_ref()
+            .map(|b| b.position_top)
+            .unwrap_or(false);
         if let Some(ref mut fb) = self.bar.floating_bar {
             fb.rect.x = ((self.width as i32) - fb.rect.w) / 2;
-            fb.rect.y = if fb.position_top {
+            fb.rect.y = if app_bar_top {
+                (self.height as i32) - fb.rect.h - 12
+            } else if fb.position_top {
                 12
             } else {
                 (self.height as i32) - fb.rect.h - 56
@@ -884,13 +1068,78 @@ impl Scene {
         }
         if let Some(ref mut am) = self.menu.apps_menu {
             am.rect.x = 12;
-            am.rect.y = ((self.height as i32) - bar_h - am.rect.h - 6).max(4);
+            am.rect.y = if app_bar_top {
+                bar_h + 6
+            } else {
+                ((self.height as i32) - bar_h - am.rect.h - 6).max(4)
+            };
         }
+        let sw = self.width as i32;
+        let sh = self.height as i32;
+        let top_inset = if app_bar_top { bar_h } else { 0 };
+        let bottom_inset = if app_bar_top { 0 } else { bar_h };
+        let usable_h = (sh - bar_h).max(160);
         if let Some(ref mut pm) = self.menu.power_menu {
-            pm.rect.x = power_btn_x
-                .min((self.width as i32) - pm.rect.w - 8)
-                .max(4);
-            pm.rect.y = ((self.height as i32) - bar_h - pm.rect.h - 6).max(4);
+            if let Some(ref am) = self.menu.apps_menu {
+                let row_y = am
+                    .items
+                    .iter()
+                    .position(|it| it.action == "toggle_power_menu")
+                    .map(|idx| am.item_rect(idx).y)
+                    .unwrap_or(am.rect.y);
+                pm.rect.x = (am.rect.right() + 6).min((sw - pm.rect.w - 4).max(4));
+                pm.rect.y = row_y.clamp(top_inset + 4, (sh - bottom_inset - pm.rect.h - 6).max(top_inset + 4));
+            } else {
+                pm.rect.x = power_btn_x.min((sw - pm.rect.w - 8).max(4)).max(4);
+                pm.rect.y = if app_bar_top {
+                    bar_h + 6
+                } else {
+                    (sh - bar_h - pm.rect.h - 6).max(4)
+                };
+            }
+        }
+        if let Some(ref mut dm) = self.menu.display_menu {
+            dm.rect.x = ((self.width as i32) - dm.rect.w) / 2;
+            dm.rect.y = if app_bar_top {
+                bar_h + 6
+            } else {
+                ((self.height as i32) - bar_h - dm.rect.h - 6).max(4)
+            };
+        }
+        if let Some((_, tr)) = self.bar_tooltip.take() {
+            self.dirty.mark_rect_dirty(Rect::new(tr.x - 2, tr.y - 2, tr.w + 4, tr.h + 4));
+        }
+
+        for m in &mut self.menu.popups {
+            m.rect.x = ((sw - m.rect.w) / 2).max(4);
+            m.rect.y = (top_inset + (usable_h - m.rect.h) / 2).max(top_inset + 4);
+        }
+
+        let fb_top_offset = self
+            .bar
+            .floating_bar
+            .as_ref()
+            .filter(|fb| fb.visible && fb.rect.y < sh / 2)
+            .map(|fb| fb.rect.bottom() + 12)
+            .unwrap_or(top_inset + 20);
+        let mut notif_y = fb_top_offset;
+        for m in &mut self.menu.notifications {
+            m.rect.x = ((sw - m.rect.w) / 2).max(4);
+            m.rect.y = notif_y.min((sh - bottom_inset - m.rect.h - 4).max(top_inset + 4));
+            notif_y = m.rect.bottom() + 12;
+        }
+
+        if let Some(ref mut m) = self.menu.right_click_menu {
+            let max_x = (sw - m.rect.w - 4).max(4);
+            let max_y = (sh - bottom_inset - m.rect.h - 4).max(top_inset + 4);
+            m.rect.x = m.rect.x.clamp(4, max_x);
+            m.rect.y = m.rect.y.clamp(top_inset + 4, max_y);
+        }
+        for m in &mut self.menu.window_menus {
+            let max_x = (sw - m.rect.w - 4).max(4);
+            let max_y = (sh - bottom_inset - m.rect.h - 4).max(top_inset + 4);
+            m.rect.x = m.rect.x.clamp(4, max_x);
+            m.rect.y = m.rect.y.clamp(top_inset + 4, max_y);
         }
     }
 
@@ -977,7 +1226,7 @@ impl Scene {
         let x = (((self.width as i32) - w) / 2 + cascade).clamp(12, (self.width as i32 - w - 12).max(12));
         let y = (28 + cascade).clamp(8, (self.height as i32 - h - 52).max(8));
         let rect = Rect::new(x, y, w, h);
-        let radius = 12;
+        let radius = 15;
         let base_dir = self.cached_doc.as_ref().and_then(|d| d.base_dir.as_deref());
         let skin = load_window_skin_by_src(
             "assets/window.xiarauielement",
@@ -993,9 +1242,11 @@ impl Scene {
         } else {
             title
         };
+        let win_icon = infer_window_icon("", &display_title);
         let win = WindowItem {
             id: format!("client_{client_id}"),
             title: display_title,
+            icon: Some(win_icon),
             rect,
             orig_size: (rect.w, rect.h),
             z,
@@ -1051,6 +1302,7 @@ impl Scene {
             .find(|w| w.client_id == Some(client_id))
         {
             if w.title != title && !title.is_empty() {
+                w.icon = Some(infer_window_icon("", &title));
                 w.title = title;
                 self.dirty.mark_rect_dirty(w.titlebar_rect());
             }
@@ -1072,6 +1324,7 @@ impl Scene {
             &self.menu.right_click_menu,
             &self.menu.apps_menu,
             &self.menu.power_menu,
+            &self.menu.display_menu,
         ] {
             if let Some(mp) = m {
                 if mp.visible {
@@ -1100,6 +1353,9 @@ impl Scene {
                 overlay_rects.push(ab.rect);
             }
         }
+        if let Some((_, tr)) = self.bar_tooltip {
+            overlay_rects.push(tr);
+        }
 
         let mut out = Vec::with_capacity(ordered.len());
         for cw in ordered {
@@ -1125,6 +1381,7 @@ impl Scene {
             &self.menu.right_click_menu,
             &self.menu.apps_menu,
             &self.menu.power_menu,
+            &self.menu.display_menu,
         ] {
             if m.as_ref().is_some_and(|mp| mp.visible && mp.rect.contains(px, py)) {
                 return true;
@@ -1203,7 +1460,7 @@ impl Scene {
         let new = self.mouse.bounds();
         self.dirty.mark_moved(old, new);
 
-        // Active resizable `.xiarauielement` grip drag.
+        // Active resizable editable text area grip drag.
         if let Some(er) = self.element_resize.clone() {
             let dirty = &mut self.dirty;
             if let Some(ref wid) = er.window_id {
@@ -1214,7 +1471,7 @@ impl Scene {
                     let wh = win.rect.h;
                     let mut updated = false;
                     for el in &mut win.elements {
-                        if el.id == er.element_id && el.resizable {
+                        if el.id == er.element_id && el.editable && el.resizable {
                             let old_abs = Rect::new(wx + el.rect.x, wy + el.rect.y, el.rect.w, el.rect.h);
                             let max_w = (ww - el.rect.x - 12).max(48);
                             let max_h = (wh - el.rect.y - 12).max(16);
@@ -1352,17 +1609,37 @@ impl Scene {
             }
         }
 
+        fn update_elements(
+            dirty: &mut DirtyGrid,
+            elements: &mut [ElementWidget],
+            origin_x: i32,
+            origin_y: i32,
+            px: i32,
+            py: i32,
+        ) {
+            for el in elements.iter_mut() {
+                if el.is_window_skin || el.editable {
+                    if el.hovered {
+                        el.hovered = false;
+                    }
+                    continue;
+                }
+                let abs = Rect::new(origin_x + el.rect.x, origin_y + el.rect.y, el.rect.w, el.rect.h);
+                let h = element_is_clickable(el) && abs.contains(px, py);
+                if h != el.hovered {
+                    el.hovered = h;
+                    dirty.mark_rect_dirty(abs);
+                }
+            }
+        }
+
         fn update_menu(dirty: &mut DirtyGrid, m: &mut MenuPanel, px: i32, py: i32) {
             if !m.visible {
                 return;
             }
+            let item_rects: Vec<Rect> = (0..m.items.len()).map(|i| m.item_rect(i)).collect();
             for (i, item) in m.items.iter_mut().enumerate() {
-                let r = Rect::new(
-                    m.rect.x + 6,
-                    m.rect.y + 8 + (i as i32) * 30,
-                    m.rect.w - 12,
-                    28,
-                );
+                let r = item_rects[i];
                 let h = r.contains(px, py);
                 if h != item.hovered {
                     item.hovered = h;
@@ -1370,6 +1647,7 @@ impl Scene {
                 }
             }
             update_buttons(dirty, &mut m.buttons, m.rect.x, m.rect.y, px, py);
+            update_elements(dirty, &mut m.elements, m.rect.x, m.rect.y, px, py);
         }
 
         let dirty = &mut self.dirty;
@@ -1380,6 +1658,9 @@ impl Scene {
             update_menu(dirty, m, px, py);
         }
         if let Some(ref mut m) = self.menu.power_menu {
+            update_menu(dirty, m, px, py);
+        }
+        if let Some(ref mut m) = self.menu.display_menu {
             update_menu(dirty, m, px, py);
         }
         for m in &mut self.menu.window_menus {
@@ -1395,13 +1676,16 @@ impl Scene {
         if let Some(ref mut fb) = self.bar.floating_bar {
             if fb.visible {
                 update_buttons(dirty, &mut fb.buttons, fb.rect.x, fb.rect.y, px, py);
+                update_elements(dirty, &mut fb.elements, fb.rect.x, fb.rect.y, px, py);
             }
         }
         if let Some(ref mut ab) = self.bar.app_bar {
             if ab.visible {
                 update_buttons(dirty, &mut ab.buttons, ab.rect.x, ab.rect.y, px, py);
+                update_elements(dirty, &mut ab.elements, ab.rect.x, ab.rect.y, px, py);
             }
         }
+        update_elements(dirty, &mut self.windows.top_elements, 0, 0, px, py);
 
         for w in &mut self.windows.windows {
             if !w.is_visible() {
@@ -1413,7 +1697,11 @@ impl Scene {
                 dirty.mark_rect_dirty(w.titlebar_rect());
             }
             update_buttons(dirty, &mut w.buttons, w.rect.x, w.rect.y, px, py);
+            update_elements(dirty, &mut w.elements, w.rect.x, w.rect.y, px, py);
             for p in &mut w.panels {
+                if !p.visible {
+                    continue;
+                }
                 update_buttons(
                     dirty,
                     &mut p.buttons,
@@ -1422,14 +1710,379 @@ impl Scene {
                     px,
                     py,
                 );
+                update_elements(
+                    dirty,
+                    &mut p.elements,
+                    w.rect.x + p.rect.x,
+                    w.rect.y + p.rect.y,
+                    px,
+                    py,
+                );
+            }
+        }
+
+        // Update App Bar hover tooltip.
+        let any_menu_covers = [
+            &self.menu.right_click_menu,
+            &self.menu.apps_menu,
+            &self.menu.power_menu,
+            &self.menu.display_menu,
+        ]
+        .into_iter()
+        .flatten()
+        .chain(self.menu.window_menus.iter())
+        .chain(self.menu.notifications.iter())
+        .chain(self.menu.popups.iter())
+        .any(|m| m.visible && m.rect.contains(px, py));
+
+        let next_tooltip = if !any_menu_covers {
+            self.bar.app_bar.as_ref().and_then(|ab| {
+                if !ab.visible {
+                    return None;
+                }
+                let b = ab.buttons.iter().find(|b| b.hovered)?;
+                let text = b.tooltip.as_deref().filter(|s| !s.is_empty())?;
+                let tw = font::text_width(text, 1) + 18;
+                let th = 26;
+                let cx = ab.rect.x + b.rect.x + b.rect.w / 2;
+                let x = (cx - tw / 2).clamp(6, (self.width as i32 - tw - 6).max(6));
+                let y = if ab.position_top {
+                    ab.rect.bottom() + 6
+                } else {
+                    (ab.rect.y - th - 6).max(4)
+                };
+                Some((text.to_string(), Rect::new(x, y, tw, th)))
+            })
+        } else {
+            None
+        };
+
+        if next_tooltip != self.bar_tooltip {
+            if let Some((_, old_r)) = self.bar_tooltip.take() {
+                self.dirty
+                    .mark_rect_dirty(Rect::new(old_r.x - 2, old_r.y - 2, old_r.w + 4, old_r.h + 4));
+            }
+            if let Some((_, new_r)) = next_tooltip.as_ref() {
+                self.dirty
+                    .mark_rect_dirty(Rect::new(new_r.x - 2, new_r.y - 2, new_r.w + 4, new_r.h + 4));
+            }
+            self.bar_tooltip = next_tooltip;
+        }
+
+        self.update_cursor_kind();
+    }
+
+    fn clear_all_pressed(&mut self) {
+        let dirty = &mut self.dirty;
+        let clear_btns = |dirty: &mut DirtyGrid, buttons: &mut [ButtonItem], ox: i32, oy: i32| {
+            for b in buttons.iter_mut() {
+                if b.pressed {
+                    b.pressed = false;
+                    dirty.mark_rect_dirty(Rect::new(ox + b.rect.x, oy + b.rect.y, b.rect.w, b.rect.h));
+                }
+            }
+        };
+        let clear_els = |dirty: &mut DirtyGrid, els: &mut [ElementWidget], ox: i32, oy: i32| {
+            for el in els.iter_mut() {
+                if el.pressed {
+                    el.pressed = false;
+                    dirty.mark_rect_dirty(Rect::new(ox + el.rect.x, oy + el.rect.y, el.rect.w, el.rect.h));
+                }
+            }
+        };
+        for m in [
+            &mut self.menu.right_click_menu,
+            &mut self.menu.apps_menu,
+            &mut self.menu.power_menu,
+            &mut self.menu.display_menu,
+        ]
+        .into_iter()
+        .flatten()
+        .chain(self.menu.window_menus.iter_mut())
+        .chain(self.menu.notifications.iter_mut())
+        .chain(self.menu.popups.iter_mut())
+        {
+            clear_btns(dirty, &mut m.buttons, m.rect.x, m.rect.y);
+            clear_els(dirty, &mut m.elements, m.rect.x, m.rect.y);
+        }
+        if let Some(ref mut fb) = self.bar.floating_bar {
+            clear_btns(dirty, &mut fb.buttons, fb.rect.x, fb.rect.y);
+            clear_els(dirty, &mut fb.elements, fb.rect.x, fb.rect.y);
+        }
+        if let Some(ref mut ab) = self.bar.app_bar {
+            clear_btns(dirty, &mut ab.buttons, ab.rect.x, ab.rect.y);
+            clear_els(dirty, &mut ab.elements, ab.rect.x, ab.rect.y);
+        }
+        clear_els(dirty, &mut self.windows.top_elements, 0, 0);
+        for w in &mut self.windows.windows {
+            clear_btns(dirty, &mut w.buttons, w.rect.x, w.rect.y);
+            clear_els(dirty, &mut w.elements, w.rect.x, w.rect.y);
+            for p in &mut w.panels {
+                clear_btns(dirty, &mut p.buttons, w.rect.x + p.rect.x, w.rect.y + p.rect.y);
+                clear_els(dirty, &mut p.elements, w.rect.x + p.rect.x, w.rect.y + p.rect.y);
             }
         }
     }
 
+    fn set_pressed_at(&mut self, px: i32, py: i32) {
+        let dirty = &mut self.dirty;
+        let mark_btns = |dirty: &mut DirtyGrid, buttons: &mut [ButtonItem], ox: i32, oy: i32| {
+            for b in buttons.iter_mut() {
+                let abs = Rect::new(ox + b.rect.x, oy + b.rect.y, b.rect.w, b.rect.h);
+                if abs.contains(px, py) && !b.pressed {
+                    b.pressed = true;
+                    dirty.mark_rect_dirty(abs);
+                }
+            }
+        };
+        let mark_els = |dirty: &mut DirtyGrid, els: &mut [ElementWidget], ox: i32, oy: i32| {
+            for el in els.iter_mut() {
+                if el.is_window_skin || el.editable || !element_is_clickable(el) {
+                    continue;
+                }
+                let abs = Rect::new(ox + el.rect.x, oy + el.rect.y, el.rect.w, el.rect.h);
+                if abs.contains(px, py) && !el.pressed {
+                    el.pressed = true;
+                    dirty.mark_rect_dirty(abs);
+                }
+            }
+        };
+        for m in [
+            &mut self.menu.right_click_menu,
+            &mut self.menu.apps_menu,
+            &mut self.menu.power_menu,
+            &mut self.menu.display_menu,
+        ]
+        .into_iter()
+        .flatten()
+        .chain(self.menu.window_menus.iter_mut())
+        .chain(self.menu.notifications.iter_mut())
+        .chain(self.menu.popups.iter_mut())
+        {
+            if m.visible && m.rect.contains(px, py) {
+                mark_btns(dirty, &mut m.buttons, m.rect.x, m.rect.y);
+                mark_els(dirty, &mut m.elements, m.rect.x, m.rect.y);
+                return;
+            }
+        }
+        if let Some(ref mut fb) = self.bar.floating_bar {
+            if fb.visible && fb.rect.contains(px, py) {
+                mark_btns(dirty, &mut fb.buttons, fb.rect.x, fb.rect.y);
+                mark_els(dirty, &mut fb.elements, fb.rect.x, fb.rect.y);
+                return;
+            }
+        }
+        if let Some(ref mut ab) = self.bar.app_bar {
+            if ab.visible && ab.rect.contains(px, py) {
+                mark_btns(dirty, &mut ab.buttons, ab.rect.x, ab.rect.y);
+                mark_els(dirty, &mut ab.elements, ab.rect.x, ab.rect.y);
+                return;
+            }
+        }
+        mark_els(dirty, &mut self.windows.top_elements, 0, 0);
+        for w in &mut self.windows.windows {
+            if !w.is_visible() || !w.rect.contains(px, py) {
+                continue;
+            }
+            mark_btns(dirty, &mut w.buttons, w.rect.x, w.rect.y);
+            mark_els(dirty, &mut w.elements, w.rect.x, w.rect.y);
+            for p in &mut w.panels {
+                if !p.visible {
+                    continue;
+                }
+                mark_btns(dirty, &mut p.buttons, w.rect.x + p.rect.x, w.rect.y + p.rect.y);
+                mark_els(dirty, &mut p.elements, w.rect.x + p.rect.x, w.rect.y + p.rect.y);
+            }
+            return;
+        }
+    }
+
     pub fn mouse_up(&mut self) {
+        self.clear_all_pressed();
         self.drag = None;
         self.resize = None;
         self.element_resize = None;
+        self.update_cursor_kind();
+    }
+
+    pub fn set_loading_bg(&mut self, active: bool) {
+        if self.mouse.loading_bg_active != active {
+            self.mouse.loading_bg_active = active;
+            self.update_cursor_kind();
+        }
+    }
+
+    pub fn tick_cursor_animation(&mut self, dt_secs: f32) {
+        if matches!(self.mouse.kind, CursorKind::Loading | CursorKind::LoadingBg) {
+            self.mouse.anim_phase =
+                (self.mouse.anim_phase + dt_secs * 6.0) % std::f32::consts::TAU;
+            self.dirty.mark_rect_dirty(self.mouse.bounds());
+        }
+    }
+
+    fn compute_cursor_kind(&self) -> CursorKind {
+        if let Some(forced) = self.mouse.forced_kind {
+            return forced;
+        }
+        if self.element_resize.is_some() {
+            return CursorKind::Diagonal;
+        }
+        if let Some(ref rs) = self.resize {
+            return cursor_for_edges(rs.edges);
+        }
+        if self.drag.is_some() {
+            return CursorKind::Default;
+        }
+
+        let (mx, my) = (self.mouse.x, self.mouse.y);
+        let fallback = if self.mouse.loading_bg_active {
+            CursorKind::LoadingBg
+        } else {
+            CursorKind::Default
+        };
+
+        // Menu Layer (front-most)
+        for m in [
+            &self.menu.right_click_menu,
+            &self.menu.apps_menu,
+            &self.menu.power_menu,
+            &self.menu.display_menu,
+        ]
+        .into_iter()
+        .flatten()
+        .chain(self.menu.window_menus.iter())
+        .chain(self.menu.notifications.iter())
+        .chain(self.menu.popups.iter())
+        {
+            if m.visible && m.rect.contains(mx, my) {
+                if m.items.iter().enumerate().any(|(i, _)| m.item_rect(i).contains(mx, my))
+                    || m.buttons.iter().any(|b| {
+                        Rect::new(m.rect.x + b.rect.x, m.rect.y + b.rect.y, b.rect.w, b.rect.h)
+                            .contains(mx, my)
+                    })
+                    || m.elements.iter().any(|el| {
+                        element_is_clickable(el)
+                            && Rect::new(m.rect.x + el.rect.x, m.rect.y + el.rect.y, el.rect.w, el.rect.h)
+                                .contains(mx, my)
+                    })
+                {
+                    return CursorKind::Click;
+                }
+                return fallback;
+            }
+        }
+
+        // Bar Layer
+        for bar in [&self.bar.floating_bar, &self.bar.app_bar].into_iter().flatten() {
+            if bar.visible && bar.rect.contains(mx, my) {
+                if bar.buttons.iter().any(|b| {
+                    Rect::new(bar.rect.x + b.rect.x, bar.rect.y + b.rect.y, b.rect.w, b.rect.h)
+                        .contains(mx, my)
+                }) || bar.elements.iter().any(|el| {
+                    element_is_clickable(el)
+                        && Rect::new(bar.rect.x + el.rect.x, bar.rect.y + el.rect.y, el.rect.w, el.rect.h)
+                            .contains(mx, my)
+                }) {
+                    return CursorKind::Click;
+                }
+                return fallback;
+            }
+        }
+
+        // Standalone top elements
+        for el in &self.windows.top_elements {
+            let abs = el.rect;
+            if abs.contains(mx, my) {
+                if el.editable && el.resizable && el.resize_handle_rect(0, 0).contains(mx, my) {
+                    return CursorKind::Diagonal;
+                }
+                if el.editable {
+                    return CursorKind::TextSelect;
+                }
+                if element_is_clickable(el) {
+                    return CursorKind::Click;
+                }
+            }
+        }
+
+        // Windows Layer (front-most Z first)
+        let mut wins: Vec<&WindowItem> = self
+            .windows
+            .windows
+            .iter()
+            .filter(|w| w.is_visible())
+            .collect();
+        wins.sort_by(|a, b| b.z.cmp(&a.z));
+
+        for w in wins {
+            if !w.rect.contains(mx, my) {
+                continue;
+            }
+            let edges = w.hit_resize_edges(mx, my);
+            if edges.any() {
+                return cursor_for_edges(edges);
+            }
+            if w.hit_control(mx, my).is_some() {
+                return CursorKind::Click;
+            }
+            if w.buttons.iter().any(|b| {
+                Rect::new(w.rect.x + b.rect.x, w.rect.y + b.rect.y, b.rect.w, b.rect.h)
+                    .contains(mx, my)
+            }) {
+                return CursorKind::Click;
+            }
+            for el in &w.elements {
+                let abs = Rect::new(w.rect.x + el.rect.x, w.rect.y + el.rect.y, el.rect.w, el.rect.h);
+                if abs.contains(mx, my) {
+                    if el.editable && el.resizable && el.resize_handle_rect(w.rect.x, w.rect.y).contains(mx, my) {
+                        return CursorKind::Diagonal;
+                    }
+                    if el.editable {
+                        return CursorKind::TextSelect;
+                    }
+                    if element_is_clickable(el) {
+                        return CursorKind::Click;
+                    }
+                }
+            }
+            for p in &w.panels {
+                if !p.visible {
+                    continue;
+                }
+                let pox = w.rect.x + p.rect.x;
+                let poy = w.rect.y + p.rect.y;
+                if p.buttons.iter().any(|b| {
+                    Rect::new(pox + b.rect.x, poy + b.rect.y, b.rect.w, b.rect.h).contains(mx, my)
+                }) {
+                    return CursorKind::Click;
+                }
+                for el in &p.elements {
+                    let abs = Rect::new(pox + el.rect.x, poy + el.rect.y, el.rect.w, el.rect.h);
+                    if abs.contains(mx, my) {
+                        if el.editable && el.resizable && el.resize_handle_rect(pox, poy).contains(mx, my) {
+                            return CursorKind::Diagonal;
+                        }
+                        if el.editable {
+                            return CursorKind::TextSelect;
+                        }
+                        if element_is_clickable(el) {
+                            return CursorKind::Click;
+                        }
+                    }
+                }
+            }
+            return fallback;
+        }
+
+        fallback
+    }
+
+    pub fn update_cursor_kind(&mut self) {
+        let next = self.compute_cursor_kind();
+        if next != self.mouse.kind {
+            self.mouse.kind = next;
+            self.dirty.mark_rect_dirty(self.mouse.bounds());
+        }
     }
 
     fn mark_element_dirty(&mut self, id: &str) {
@@ -1450,6 +2103,9 @@ impl Scene {
                 }
             }
             for p in &w.panels {
+                if !p.visible {
+                    continue;
+                }
                 for el in &p.elements {
                     if el.id == id {
                         dirty.mark_rect_dirty(Rect::new(
@@ -1554,6 +2210,9 @@ impl Scene {
                 break;
             }
             for p in &mut w.panels {
+                if !p.visible {
+                    continue;
+                }
                 for el in &mut p.elements {
                     if apply_to_el(el, w.rect.x + p.rect.x, w.rect.y + p.rect.y) {
                         found = true;
@@ -1590,6 +2249,7 @@ impl Scene {
         self.close_window_menus();
         self.close_apps_menu();
         self.close_power_menu();
+        self.close_display_menu();
 
         if let Some(ref fb) = self.bar.floating_bar {
             if fb.visible {
@@ -1660,6 +2320,7 @@ impl Scene {
 
     pub fn left_click(&mut self) -> ActionResult {
         let (px, py) = (self.mouse.x, self.mouse.y);
+        self.set_pressed_at(px, py);
         let prev_input = self.focused_input.clone();
 
         // Helper macro to clear input focus when clicking elsewhere.
@@ -1690,33 +2351,57 @@ impl Scene {
             }
         }
 
-        // Layer 2: Apps menu — closes on option select OR outside click.
-        if self.menu.apps_menu.as_ref().is_some_and(|m| m.visible) {
-            let inside = self
-                .menu
-                .apps_menu
-                .as_ref()
-                .is_some_and(|m| m.rect.contains(px, py));
-            let action = hit_test_menu_opt(&self.menu.apps_menu, px, py);
-            self.close_apps_menu();
-            if inside {
+        // Layer 2: Apps menu + inline Power submenu — stay together while browsing Power Options.
+        let apps_open = self.menu.apps_menu.as_ref().is_some_and(|m| m.visible);
+        let power_open = self.menu.power_menu.as_ref().is_some_and(|m| m.visible);
+        if apps_open || power_open {
+            let in_power = power_open
+                && self
+                    .menu
+                    .power_menu
+                    .as_ref()
+                    .is_some_and(|m| m.rect.contains(px, py));
+            let in_apps = apps_open
+                && self
+                    .menu
+                    .apps_menu
+                    .as_ref()
+                    .is_some_and(|m| m.rect.contains(px, py));
+            if in_power {
+                let action = hit_test_menu_opt(&self.menu.power_menu, px, py);
+                self.close_power_menu();
+                self.close_apps_menu();
                 clear_input_if_needed(self, None);
                 return match action {
                     Some(act) => self.execute_action(&act),
                     None => ActionResult::None,
                 };
+            } else if in_apps {
+                let action = hit_test_menu_opt(&self.menu.apps_menu, px, py);
+                if action.as_deref() == Some("toggle_power_menu") {
+                    clear_input_if_needed(self, None);
+                    return self.execute_action("toggle_power_menu");
+                }
+                self.close_power_menu();
+                self.close_apps_menu();
+                clear_input_if_needed(self, None);
+                return match action {
+                    Some(act) => self.execute_action(&act),
+                    None => ActionResult::None,
+                };
+            } else {
+                self.close_power_menu();
+                self.close_apps_menu();
             }
         }
-
-        // Layer 2: Power menu — closes on option select OR outside click.
-        if self.menu.power_menu.as_ref().is_some_and(|m| m.visible) {
+        if self.menu.display_menu.as_ref().is_some_and(|m| m.visible) {
             let inside = self
                 .menu
-                .power_menu
+                .display_menu
                 .as_ref()
                 .is_some_and(|m| m.rect.contains(px, py));
-            let action = hit_test_menu_opt(&self.menu.power_menu, px, py);
-            self.close_power_menu();
+            let action = hit_test_menu_opt(&self.menu.display_menu, px, py);
+            self.close_display_menu();
             if inside {
                 clear_input_if_needed(self, None);
                 return match action {
@@ -1751,12 +2436,18 @@ impl Scene {
             }
         }
 
-        // Layer 2: Notifications (explicit Dismiss button closes them).
+        // Layer 2: Notifications (explicit Dismiss button closes them; consume clicks inside).
         for i in 0..self.menu.notifications.len() {
-            let action = hit_test_menu(&self.menu.notifications[i], px, py);
-            if let Some(act) = action {
+            if !self.menu.notifications[i].visible {
+                continue;
+            }
+            if self.menu.notifications[i].rect.contains(px, py) {
+                let action = hit_test_menu(&self.menu.notifications[i], px, py);
                 clear_input_if_needed(self, None);
-                return self.execute_action(&act);
+                return match action {
+                    Some(act) => self.execute_action(&act),
+                    None => ActionResult::None,
+                };
             }
         }
 
@@ -1833,9 +2524,9 @@ impl Scene {
             return act.map(|a| self.execute_action(&a)).unwrap_or(ActionResult::None);
         }
 
-        // Layer 4: Standalone top-level binary elements (check resize grip first).
+        // Layer 4: Standalone top-level editable text area resize grip.
         let top_grip = self.windows.top_elements.iter().find_map(|el| {
-            if el.resizable && !el.is_window_skin && el.resize_handle_rect(0, 0).contains(px, py) {
+            if el.editable && el.resizable && !el.is_window_skin && el.resize_handle_rect(0, 0).contains(px, py) {
                 Some(ElementResizeState {
                     window_id: None,
                     element_id: el.id.clone(),
@@ -1909,9 +2600,10 @@ impl Scene {
                 break;
             }
 
-            // Check resizable `.xiarauielement` grips inside the window before click actions.
+            // Check resizable editable text area grips inside the window before click actions.
             for el in &w.elements {
-                if el.resizable
+                if el.editable
+                    && el.resizable
                     && !el.is_window_skin
                     && el.resize_handle_rect(w.rect.x, w.rect.y).contains(px, py)
                 {
@@ -1928,8 +2620,12 @@ impl Scene {
             }
             if start_el_resize.is_none() {
                 for p in &w.panels {
+                    if !p.visible {
+                        continue;
+                    }
                     for el in &p.elements {
-                        if el.resizable
+                        if el.editable
+                            && el.resizable
                             && !el.is_window_skin
                             && el
                                 .resize_handle_rect(w.rect.x + p.rect.x, w.rect.y + p.rect.y)
@@ -1966,6 +2662,9 @@ impl Scene {
             }
             if clicked_input_id.is_none() {
                 for p in &w.panels {
+                    if !p.visible {
+                        continue;
+                    }
                     let pox = w.rect.x + p.rect.x;
                     let poy = w.rect.y + p.rect.y;
                     for el in &p.elements {
@@ -1996,6 +2695,9 @@ impl Scene {
                     clicked_action = Some(action);
                 } else {
                     for p in &w.panels {
+                        if !p.visible {
+                            continue;
+                        }
                         if let Some(action) = hit_test_elements(
                             &p.elements,
                             w.rect.x + p.rect.x,
@@ -2149,6 +2851,15 @@ impl Scene {
         }
     }
 
+    pub fn close_display_menu(&mut self) {
+        if let Some(ref mut m) = self.menu.display_menu {
+            if m.visible {
+                m.visible = false;
+                self.dirty.mark_rect_dirty(m.rect);
+            }
+        }
+    }
+
     pub fn close_window_menus(&mut self) {
         for m in &mut self.menu.window_menus {
             if m.visible {
@@ -2171,14 +2882,31 @@ impl Scene {
         self.close_right_click_menu();
         self.close_apps_menu();
         self.close_power_menu();
+        self.close_display_menu();
         self.close_window_menus();
         self.close_popups();
     }
 
     pub fn toggle_floating_bar(&mut self) {
+        let old_notif_rects: Vec<Rect> = self
+            .menu
+            .notifications
+            .iter()
+            .filter(|m| m.visible)
+            .map(|m| m.rect)
+            .collect();
         if let Some(ref mut fb) = self.bar.floating_bar {
             fb.visible = !fb.visible;
             self.dirty.mark_rect_dirty(fb.rect);
+        }
+        self.layout_bars();
+        for r in old_notif_rects {
+            self.dirty.mark_rect_dirty(r);
+        }
+        for m in &self.menu.notifications {
+            if m.visible {
+                self.dirty.mark_rect_dirty(m.rect);
+            }
         }
     }
 
@@ -2192,11 +2920,7 @@ impl Scene {
         self.dirty.mark_all_dirty();
     }
 
-    pub fn set_theme(&mut self, name: &str) {
-        if !self.themes.contains_key(name) || self.active_theme == name {
-            return;
-        }
-        self.active_theme = name.to_string();
+    fn reload_theme_preserving_state(&mut self) {
         if let Some(doc) = self.cached_doc.clone() {
             let win_state: BTreeMap<String, (Rect, i32, bool, bool, bool, Option<Rect>)> = self
                 .windows
@@ -2209,6 +2933,14 @@ impl Scene {
                     )
                 })
                 .collect();
+            let mut panel_vis: BTreeMap<(String, String), bool> = BTreeMap::new();
+            for w in &self.windows.windows {
+                for p in &w.panels {
+                    if !p.id.is_empty() {
+                        panel_vis.insert((w.id.clone(), p.id.clone()), p.visible);
+                    }
+                }
+            }
             let client_wins: Vec<WindowItem> = self
                 .windows
                 .windows
@@ -2216,11 +2948,24 @@ impl Scene {
                 .filter(|w| w.client_id.is_some())
                 .cloned()
                 .collect();
+            let discovered_apps: Vec<MenuItemEntry> = self
+                .menu
+                .apps_menu
+                .as_ref()
+                .map(|am| {
+                    am.items
+                        .iter()
+                        .filter(|it| it.action.starts_with("launch_desktop:"))
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
             let mut menu_vis: BTreeMap<String, bool> = BTreeMap::new();
             for m in [
                 &self.menu.right_click_menu,
                 &self.menu.apps_menu,
                 &self.menu.power_menu,
+                &self.menu.display_menu,
             ] {
                 if let Some(mp) = m {
                     menu_vis.insert(mp.id.clone(), mp.visible);
@@ -2253,6 +2998,13 @@ impl Scene {
                     w.restore_rect = restore_rect;
                     w.reflow_children();
                 }
+                for p in &mut w.panels {
+                    if !p.id.is_empty() {
+                        if let Some(&v) = panel_vis.get(&(w.id.clone(), p.id.clone())) {
+                            p.visible = v;
+                        }
+                    }
+                }
             }
             let base_dir = doc.base_dir.as_deref();
             for mut cw in client_wins {
@@ -2272,10 +3024,59 @@ impl Scene {
             }
             self.windows.sort_front_to_back();
 
+            if !discovered_apps.is_empty() {
+                if let Some(ref mut am) = self.menu.apps_menu {
+                    let insert_at = am
+                        .items
+                        .iter()
+                        .position(|it| it.action == "toggle_power_menu")
+                        .unwrap_or(am.items.len());
+                    am.items.splice(insert_at..insert_at, discovered_apps.clone());
+                    am.layout_above_bar(self.width as i32, self.height as i32);
+                }
+                if let Some(ref mut ab) = self.bar.app_bar {
+                    ab.buttons.retain(|b| !b.action.starts_with("launch_desktop:"));
+                    let mut next_x = ab
+                        .buttons
+                        .iter()
+                        .map(|b| b.rect.right())
+                        .max()
+                        .unwrap_or(86)
+                        + 6;
+                    if next_x <= 92 {
+                        next_x = 96;
+                    }
+                    let max_x = (self.width as i32) - 110;
+                    for it in &discovered_apps {
+                        if next_x + 34 > max_x {
+                            break;
+                        }
+                        let rect = Rect::new(next_x, 7, 34, 30);
+                        ab.buttons.push(ButtonItem {
+                            label: String::new(),
+                            icon: it.icon.clone(),
+                            tooltip: Some(it.label.clone()),
+                            rect,
+                            orig_rect: rect,
+                            responsive: true,
+                            radius: 8,
+                            color: opaque(self.theme.surface),
+                            hover_color: opaque(self.theme.accent),
+                            text_color: opaque(self.theme.text),
+                            action: it.action.clone(),
+                            hovered: false,
+                            pressed: false,
+                        });
+                        next_x += 40;
+                    }
+                }
+                self.layout_bars();
+            }
             for m in [
                 &mut self.menu.right_click_menu,
                 &mut self.menu.apps_menu,
                 &mut self.menu.power_menu,
+                &mut self.menu.display_menu,
             ] {
                 if let Some(mp) = m {
                     if let Some(&v) = menu_vis.get(&mp.id) {
@@ -2304,9 +3105,23 @@ impl Scene {
                 ab.clock_text = ct;
             }
         } else {
-            self.theme = self.themes[name].clone();
+            let mut theme = self.themes[&self.active_theme].clone();
+            if let Some(acc) = self.accent_override {
+                let acc = opaque(acc);
+                theme.accent = acc;
+                theme.accent_border = ThemeColors::darken(acc, 0.66);
+            }
+            self.theme = theme;
             self.dirty.mark_all_dirty();
         }
+    }
+
+    pub fn set_theme(&mut self, name: &str) {
+        if !self.themes.contains_key(name) || self.active_theme == name {
+            return;
+        }
+        self.active_theme = name.to_string();
+        self.reload_theme_preserving_state();
     }
 
     pub fn toggle_theme(&mut self) {
@@ -2316,6 +3131,74 @@ impl Scene {
             "light"
         };
         self.set_theme(next);
+    }
+
+    /// Merges newly discovered `.desktop` apps into the Apps menu right before Power Options,
+    /// stripping any previously injected `launch_desktop:*` entries and anchoring above the bar.
+    pub fn sync_discovered_apps(&mut self, apps: &[(String, String, String)]) {
+        if let Some(ref mut m) = self.menu.apps_menu {
+            let old_rect = m.rect;
+            m.items.retain(|it| !it.action.starts_with("launch_desktop:"));
+            let insert_at = m
+                .items
+                .iter()
+                .position(|it| it.action == "toggle_power_menu")
+                .unwrap_or(m.items.len());
+            let mut new_entries = Vec::with_capacity(apps.len());
+            for (label, action, icon) in apps {
+                new_entries.push(MenuItemEntry {
+                    label: label.clone(),
+                    action: action.clone(),
+                    icon: Some(icon.clone()),
+                    hovered: false,
+                });
+            }
+            m.items.splice(insert_at..insert_at, new_entries);
+            m.layout_above_bar(self.width as i32, self.height as i32);
+            let new_rect = m.rect;
+            if m.visible {
+                self.dirty.mark_rect_dirty(old_rect);
+                self.dirty.mark_rect_dirty(new_rect);
+            }
+        }
+        if let Some(ref mut ab) = self.bar.app_bar {
+            ab.buttons.retain(|b| !b.action.starts_with("launch_desktop:"));
+            let mut next_x = ab
+                .buttons
+                .iter()
+                .map(|b| b.rect.right())
+                .max()
+                .unwrap_or(86)
+                + 6;
+            if next_x <= 92 {
+                next_x = 96;
+            }
+            let max_x = (self.width as i32) - 110;
+            for (label, action, icon) in apps {
+                if next_x + 34 > max_x {
+                    break;
+                }
+                let rect = Rect::new(next_x, 7, 34, 30);
+                ab.buttons.push(ButtonItem {
+                    label: String::new(),
+                    icon: Some(icon.clone()),
+                    tooltip: Some(label.clone()),
+                    rect,
+                    orig_rect: rect,
+                    responsive: true,
+                    radius: 8,
+                    color: opaque(self.theme.surface),
+                    hover_color: opaque(self.theme.accent),
+                    text_color: opaque(self.theme.text),
+                    action: action.clone(),
+                    hovered: false,
+                    pressed: false,
+                });
+                next_x += 40;
+            }
+            self.dirty.mark_rect_dirty(ab.rect);
+        }
+        self.layout_bars();
     }
 
     pub fn execute_action(&mut self, action: &str) -> ActionResult {
@@ -2330,6 +3213,124 @@ impl Scene {
             self.windows.sort_front_to_back();
             return ActionResult::None;
         }
+        if let Some(spec) = action.strip_prefix("select_tab:") {
+            let mut parts = spec.splitn(3, ':');
+            if let (Some(win_id), Some(group), Some(panel_id)) =
+                (parts.next(), parts.next(), parts.next())
+            {
+                if let Some(w) = self.windows.windows.iter_mut().find(|w| w.id == win_id) {
+                    let mut changed = false;
+                    for p in &mut w.panels {
+                        if p.tab_group.as_deref() == Some(group) {
+                            let next = p.id == panel_id;
+                            if p.visible != next {
+                                p.visible = next;
+                                changed = true;
+                            }
+                        }
+                    }
+                    if changed {
+                        self.dirty.mark_rect_dirty(w.rect);
+                    }
+                }
+            }
+            return ActionResult::None;
+        }
+        if let Some(spec) = action.strip_prefix("set_accent:") {
+            if spec == "default" {
+                self.accent_override = None;
+            } else if let Some(c) = Color::from_hex(spec) {
+                self.accent_override = Some(opaque(c));
+            } else {
+                return ActionResult::None;
+            }
+            self.reload_theme_preserving_state();
+            return ActionResult::None;
+        }
+        if let Some(preset) = action.strip_prefix("set_wallpaper:") {
+            match preset {
+                "default" => {
+                    self.wallpaper_override = None;
+                    self.desktop.gradient =
+                        vec![opaque(self.theme.background), opaque(self.theme.surface)];
+                }
+                "midnight" => {
+                    let g = vec![Color::rgb(0x0f, 0x17, 0x2a), Color::rgb(0x1e, 0x29, 0x3b)];
+                    self.wallpaper_override = Some(g.clone());
+                    self.desktop.gradient = g;
+                }
+                "indigo" => {
+                    let g = vec![Color::rgb(0x1e, 0x1b, 0x4b), Color::rgb(0x31, 0x2e, 0x81)];
+                    self.wallpaper_override = Some(g.clone());
+                    self.desktop.gradient = g;
+                }
+                "emerald" => {
+                    let g = vec![Color::rgb(0x06, 0x4e, 0x3b), Color::rgb(0x0f, 0x76, 0x6e)];
+                    self.wallpaper_override = Some(g.clone());
+                    self.desktop.gradient = g;
+                }
+                "sunset" => {
+                    let g = vec![Color::rgb(0x45, 0x1a, 0x03), Color::rgb(0x9a, 0x34, 0x12)];
+                    self.wallpaper_override = Some(g.clone());
+                    self.desktop.gradient = g;
+                }
+                "slate" => {
+                    let g = vec![Color::rgb(0x18, 0x18, 0x1b), Color::rgb(0x3f, 0x3f, 0x46)];
+                    self.wallpaper_override = Some(g.clone());
+                    self.desktop.gradient = g;
+                }
+                _ => return ActionResult::None,
+            }
+            self.dirty.mark_all_dirty();
+            return ActionResult::None;
+        }
+        if let Some(spec) = action.strip_prefix("set_shader:") {
+            if let Ok(n) = spec.parse::<u32>() {
+                self.shader_mode = n % 3;
+                self.dirty.mark_all_dirty();
+            }
+            return ActionResult::None;
+        }
+        if let Some(spec) = action.strip_prefix("set_scm_debug:") {
+            self.scm_debug = spec == "on";
+            self.dirty.mark_all_dirty();
+            return ActionResult::None;
+        }
+        if let Some(spec) = action.strip_prefix("set_cursor_size:") {
+            if let Ok(px) = spec.parse::<i32>() {
+                let sz = px.clamp(12, 36);
+                let old_bounds = self.mouse.bounds();
+                self.cursor_size_override = Some(sz);
+                self.mouse.size = sz;
+                self.dirty.mark_rect_dirty(old_bounds);
+                self.dirty.mark_rect_dirty(self.mouse.bounds());
+            }
+            return ActionResult::None;
+        }
+        if let Some(spec) = action.strip_prefix("set_bar_position:") {
+            let top = spec == "top";
+            self.bar_top_override = Some(top);
+            let mut bar_h = 44;
+            if let Some(ref mut ab) = self.bar.app_bar {
+                ab.position_top = top;
+                bar_h = ab.rect.h;
+            }
+            self.layout_bars();
+            if top {
+                let usable_h = (self.height as i32 - bar_h).max(160);
+                for w in &mut self.windows.windows {
+                    if w.maximized {
+                        w.rect = Rect::new(0, bar_h, self.width as i32, usable_h);
+                        w.sync_skin_rect();
+                        w.reflow_children();
+                    } else if w.rect.y < bar_h {
+                        w.rect.y = bar_h;
+                    }
+                }
+            }
+            self.dirty.mark_all_dirty();
+            return ActionResult::None;
+        }
         match action {
             "toggle_right_click" => {
                 if let Some(ref mut m) = self.menu.right_click_menu {
@@ -2341,6 +3342,8 @@ impl Scene {
             "toggle_apps_menu" => {
                 self.close_right_click_menu();
                 self.close_power_menu();
+                self.close_display_menu();
+                self.layout_bars();
                 if let Some(ref mut m) = self.menu.apps_menu {
                     m.visible = !m.visible;
                     self.dirty.mark_rect_dirty(m.rect);
@@ -2349,21 +3352,63 @@ impl Scene {
             }
             "toggle_power_menu" => {
                 self.close_right_click_menu();
-                self.close_apps_menu();
+                self.close_display_menu();
+                self.layout_bars();
                 if let Some(ref mut m) = self.menu.power_menu {
                     m.visible = !m.visible;
                     self.dirty.mark_rect_dirty(m.rect);
                 }
                 ActionResult::None
             }
-            "toggle_window_menu" => {
-                if let Some(m) = self.menu.window_menus.first_mut() {
+            "toggle_display_menu" => {
+                self.close_right_click_menu();
+                self.close_apps_menu();
+                self.close_power_menu();
+                if let Some(ref mut m) = self.menu.display_menu {
                     m.visible = !m.visible;
                     self.dirty.mark_rect_dirty(m.rect);
                 }
                 ActionResult::None
             }
+            other if other.starts_with("set_resolution:") => {
+                let spec = &other["set_resolution:".len()..];
+                if spec == "auto" {
+                    ActionResult::SetResolution(0, 0)
+                } else if let Some((ws, hs)) = spec.split_once('x') {
+                    if let (Ok(w), Ok(h)) = (ws.parse::<i32>(), hs.parse::<i32>()) {
+                        ActionResult::SetResolution(w, h)
+                    } else {
+                        ActionResult::None
+                    }
+                } else {
+                    ActionResult::None
+                }
+            }
+            "toggle_window_menu" => {
+                let (mx, my) = (self.mouse.x, self.mouse.y);
+                let (bar_h, app_bar_top) = self
+                    .bar
+                    .app_bar
+                    .as_ref()
+                    .map(|b| (b.rect.h, b.position_top))
+                    .unwrap_or((44, false));
+                let top_inset = if app_bar_top { bar_h } else { 0 };
+                let bottom_inset = if app_bar_top { 0 } else { bar_h };
+                let sw = self.width as i32;
+                let sh = self.height as i32;
+                if let Some(m) = self.menu.window_menus.first_mut() {
+                    let old = m.rect;
+                    m.visible = !m.visible;
+                    if m.visible {
+                        m.rect.x = mx.clamp(4, (sw - m.rect.w - 4).max(4));
+                        m.rect.y = my.clamp(top_inset + 4, (sh - bottom_inset - m.rect.h - 4).max(top_inset + 4));
+                    }
+                    self.dirty.mark_moved(old, m.rect);
+                }
+                ActionResult::None
+            }
             "toggle_notification" => {
+                self.layout_bars();
                 if let Some(m) = self.menu.notifications.first_mut() {
                     m.visible = !m.visible;
                     self.dirty.mark_rect_dirty(m.rect);
@@ -2371,6 +3416,7 @@ impl Scene {
                 ActionResult::None
             }
             "toggle_popup" => {
+                self.layout_bars();
                 if let Some(m) = self.menu.popups.first_mut() {
                     m.visible = !m.visible;
                     self.dirty.mark_rect_dirty(m.rect);
@@ -2379,6 +3425,13 @@ impl Scene {
             }
             "toggle_floating" => {
                 self.toggle_floating_bar();
+                ActionResult::None
+            }
+            "toggle_wallpaper_grid" => {
+                let next = !self.desktop.pattern_grid;
+                self.desktop.pattern_grid = next;
+                self.wallpaper_grid_override = Some(next);
+                self.dirty.mark_all_dirty();
                 ActionResult::None
             }
             "toggle_scm_debug" => {
@@ -2417,7 +3470,13 @@ impl Scene {
             "restart" => ActionResult::Restart,
             "quit" => ActionResult::Quit,
             "" => ActionResult::None,
-            other => ActionResult::Custom(other.to_string()),
+            other => {
+                if let Some(app_id) = other.strip_prefix("launch_") {
+                    ActionResult::LaunchApp(app_id.to_string())
+                } else {
+                    ActionResult::Custom(other.to_string())
+                }
+            }
         }
     }
 }
@@ -2523,7 +3582,35 @@ fn detect_border_color(data: &UiElementBinary, overrides: &ThemeColors) -> Optio
     }
 }
 
-fn parse_element(node: &UiNode, base_dir: Option<&Path>, theme: &ThemeColors) -> Option<ElementWidget> {
+fn cursor_for_edges(edges: ResizeEdges) -> CursorKind {
+    if (edges.left && edges.top) || (edges.right && edges.bottom) {
+        CursorKind::Diagonal
+    } else if (edges.right && edges.top) || (edges.left && edges.bottom) {
+        CursorKind::Diagonal2
+    } else if edges.left || edges.right {
+        CursorKind::Horizontal
+    } else if edges.top || edges.bottom {
+        CursorKind::Vertical
+    } else {
+        CursorKind::Default
+    }
+}
+
+fn element_is_clickable(el: &ElementWidget) -> bool {
+    el.on_click.is_some()
+        || el
+            .data
+            .functions
+            .iter()
+            .any(|f| f.event == ElementEventKind::OnClick && !f.action.is_empty())
+}
+
+fn parse_element(
+    node: &UiNode,
+    base_dir: Option<&Path>,
+    theme: &ThemeColors,
+    sizes: &SizeVars,
+) -> Option<ElementWidget> {
     let src = node.prop_str("src")?;
     let path = match resolve_asset_path(src, base_dir) {
         Some(p) => p,
@@ -2562,27 +3649,27 @@ fn parse_element(node: &UiNode, base_dir: Option<&Path>, theme: &ThemeColors) ->
         color_overrides.accent_border = ThemeColors::darken(color_overrides.accent, 0.66);
     }
 
-    let req_w = node.prop_i32("w");
-    let req_h = node.prop_i32("h");
-    let resizable = resolve_resizable(
+    let req_w = node.prop_i32_sized("w", sizes);
+    let req_h = node.prop_i32_sized("h", sizes);
+    let allow_size = resolve_resizable(
         data.resize_mode,
         node.prop_bool("resizable"),
         req_w.is_some() || req_h.is_some(),
     );
-    let x = node.prop_i32("x").unwrap_or(0);
-    let y = node.prop_i32("y").unwrap_or(0);
-    let w = if resizable {
+    let x = node.prop_i32_sized("x", sizes).unwrap_or(0);
+    let y = node.prop_i32_sized("y", sizes).unwrap_or(0);
+    let w = if allow_size {
         req_w.unwrap_or(data.width as i32)
     } else {
         data.width as i32
     };
-    let h = if resizable {
+    let h = if allow_size {
         req_h.unwrap_or(data.height as i32)
     } else {
         data.height as i32
     };
     let radius = node
-        .prop_i32("radius")
+        .prop_i32_sized("radius", sizes)
         .unwrap_or(data.corner_radius as i32)
         .max(0);
     let label = node
@@ -2592,6 +3679,7 @@ fn parse_element(node: &UiNode, base_dir: Option<&Path>, theme: &ThemeColors) ->
     let editable = data.name == "input_box"
         || node.prop_bool("editable") == Some(true)
         || node.prop_bool("input") == Some(true);
+    let resizable = allow_size;
     let placeholder = if editable {
         label.clone().unwrap_or_default()
     } else {
@@ -2632,6 +3720,8 @@ fn parse_element(node: &UiNode, base_dir: Option<&Path>, theme: &ThemeColors) ->
         color_overrides,
         border_color,
         tint: node.prop_color_themed("tint", theme).map(opaque),
+        hovered: false,
+        pressed: false,
     })
 }
 
@@ -2686,35 +3776,55 @@ fn parse_text(node: &UiNode, theme: &ThemeColors) -> TextItem {
     }
 }
 
-fn parse_button(node: &UiNode, theme: &ThemeColors) -> ButtonItem {
+fn parse_button(node: &UiNode, theme: &ThemeColors, sizes: &SizeVars) -> ButtonItem {
     let color = opaque(
         node.prop_color_themed("color", theme)
             .unwrap_or(theme.accent),
     );
+    let hover_color = opaque(
+        node.prop_color_themed("hover", theme).unwrap_or_else(|| {
+            if color.same_rgb(theme.accent) {
+                ThemeColors::lighten(theme.accent, 0.18)
+            } else {
+                color
+            }
+        }),
+    );
     let rect = Rect::new(
-        node.prop_i32("x").unwrap_or(0),
-        node.prop_i32("y").unwrap_or(0),
-        node.prop_i32("w").unwrap_or(96),
-        node.prop_i32("h").unwrap_or(30),
+        node.prop_i32_sized("x", sizes).unwrap_or(0),
+        node.prop_i32_sized("y", sizes).unwrap_or(0),
+        node.prop_i32_sized("w", sizes).unwrap_or(96),
+        node.prop_i32_sized("h", sizes).unwrap_or(30),
     );
     ButtonItem {
         label: node.label.clone().unwrap_or_default(),
+        icon: node.prop_str("icon").map(ToString::to_string),
+        tooltip: node
+            .prop_str("tooltip")
+            .or_else(|| node.prop_str("title"))
+            .map(ToString::to_string),
         rect,
         orig_rect: rect,
         responsive: node.prop_bool("responsive").unwrap_or(true),
-        radius: node.prop_i32("radius").unwrap_or(8),
+        radius: node.prop_i32_sized("radius", sizes).unwrap_or(8),
         color,
-        hover_color: opaque(node.prop_color_themed("hover", theme).unwrap_or(color)),
+        hover_color,
         text_color: opaque(
             node.prop_color_themed("text_color", theme)
                 .unwrap_or(theme.text),
         ),
         action: node.prop_str("action").unwrap_or("").to_string(),
         hovered: false,
+        pressed: false,
     }
 }
 
-fn parse_panel(node: &UiNode, base_dir: Option<&Path>, theme: &ThemeColors) -> PanelItem {
+fn parse_panel(
+    node: &UiNode,
+    base_dir: Option<&Path>,
+    theme: &ThemeColors,
+    sizes: &SizeVars,
+) -> PanelItem {
     let mut texts = Vec::new();
     let mut buttons = Vec::new();
     let mut elements = Vec::new();
@@ -2722,9 +3832,9 @@ fn parse_panel(node: &UiNode, base_dir: Option<&Path>, theme: &ThemeColors) -> P
     for ch in &node.children {
         match ch.kind {
             NodeKind::Text => texts.push(parse_text(ch, theme)),
-            NodeKind::Button => buttons.push(parse_button(ch, theme)),
+            NodeKind::Button => buttons.push(parse_button(ch, theme, sizes)),
             NodeKind::Element => {
-                if let Some(el) = parse_element(ch, base_dir, theme) {
+                if let Some(el) = parse_element(ch, base_dir, theme, sizes) {
                     elements.push(el);
                 }
             }
@@ -2737,16 +3847,19 @@ fn parse_panel(node: &UiNode, base_dir: Option<&Path>, theme: &ThemeColors) -> P
         }
     }
     let rect = Rect::new(
-        node.prop_i32("x").unwrap_or(0),
-        node.prop_i32("y").unwrap_or(0),
-        node.prop_i32("w").unwrap_or(200),
-        node.prop_i32("h").unwrap_or(100),
+        node.prop_i32_sized("x", sizes).unwrap_or(0),
+        node.prop_i32_sized("y", sizes).unwrap_or(0),
+        node.prop_i32_sized("w", sizes).unwrap_or(200),
+        node.prop_i32_sized("h", sizes).unwrap_or(100),
     );
     PanelItem {
+        id: node.prop_str("id").unwrap_or("").to_string(),
+        tab_group: node.prop_str("group").map(ToString::to_string),
+        visible: node.prop_bool("visible").unwrap_or(true),
         rect,
         orig_rect: rect,
         responsive: node.prop_bool("responsive").unwrap_or(true),
-        radius: node.prop_i32("radius").unwrap_or(8),
+        radius: node.prop_i32_sized("radius", sizes).unwrap_or(8),
         color: opaque(
             node.prop_color_themed("color", theme)
                 .unwrap_or(theme.background),
@@ -2765,12 +3878,13 @@ fn parse_bar(
     screen_h: usize,
     base_dir: Option<&Path>,
     theme: &ThemeColors,
+    sizes: &SizeVars,
 ) -> BarPanel {
     let is_floating = node.prop_str("kind") == Some("floating");
     let position_top = node.prop_str("position") == Some("top");
-    let h = node.prop_i32("height").unwrap_or(44);
+    let h = node.prop_i32_sized("height", sizes).unwrap_or(44);
     let w = if is_floating {
-        node.prop_i32("width").unwrap_or(500)
+        node.prop_i32_sized("width", sizes).unwrap_or(500)
     } else {
         screen_w as i32
     };
@@ -2791,9 +3905,9 @@ fn parse_bar(
     for ch in &node.children {
         match ch.kind {
             NodeKind::Text => texts.push(parse_text(ch, theme)),
-            NodeKind::Button => buttons.push(parse_button(ch, theme)),
+            NodeKind::Button => buttons.push(parse_button(ch, theme, sizes)),
             NodeKind::Element => {
-                if let Some(el) = parse_element(ch, base_dir, theme) {
+                if let Some(el) = parse_element(ch, base_dir, theme, sizes) {
                     elements.push(el);
                 }
             }
@@ -2867,6 +3981,8 @@ fn load_window_skin_by_src(
         color_overrides: theme.clone(),
         border_color,
         tint: None,
+        hovered: false,
+        pressed: false,
     })
 }
 
@@ -2884,7 +4000,45 @@ fn load_window_skin(
     load_window_skin_by_src(src, id, rect, radius, base_dir, theme)
 }
 
-fn parse_window(node: &UiNode, base_dir: Option<&Path>, theme: &ThemeColors) -> WindowItem {
+pub fn infer_window_icon(id: &str, title: &str) -> String {
+    let hay = format!("{id} {title}").to_lowercase();
+    if hay.contains("welcome") {
+        "welcome".to_string()
+    } else if hay.contains("gallery") {
+        "gallery".to_string()
+    } else if hay.contains("renderer") || hay.contains("architecture") || hay == "info" {
+        "info".to_string()
+    } else if hay.contains("firefox") || hay.contains("browser") {
+        "firefox".to_string()
+    } else if hay.contains("code - oss") || hay.contains("code-oss") || hay.contains("vscode") {
+        "code".to_string()
+    } else if hay.contains("thunar") || hay.contains("file manager") {
+        "thunar".to_string()
+    } else if hay.contains("geany") {
+        "geany".to_string()
+    } else if hay.contains("htop") || hay.contains("system monitor") {
+        "htop".to_string()
+    } else if hay.contains("terminal") || hay.contains("foot") {
+        "terminal".to_string()
+    } else if hay.contains("galculator") || hay.contains("calculator") {
+        "calculator".to_string()
+    } else if hay.contains("ristretto") || hay.contains("image viewer") {
+        "ristretto".to_string()
+    } else if hay.contains("xiarapaint") || hay.contains("paint") {
+        "paint".to_string()
+    } else if hay.contains("settings") {
+        "settings".to_string()
+    } else {
+        "app".to_string()
+    }
+}
+
+fn parse_window(
+    node: &UiNode,
+    base_dir: Option<&Path>,
+    theme: &ThemeColors,
+    sizes: &SizeVars,
+) -> WindowItem {
     let mut panels = Vec::new();
     let mut texts = Vec::new();
     let mut buttons = Vec::new();
@@ -2892,11 +4046,11 @@ fn parse_window(node: &UiNode, base_dir: Option<&Path>, theme: &ThemeColors) -> 
     let mut icons = Vec::new();
     for ch in &node.children {
         match ch.kind {
-            NodeKind::Panel => panels.push(parse_panel(ch, base_dir, theme)),
+            NodeKind::Panel => panels.push(parse_panel(ch, base_dir, theme, sizes)),
             NodeKind::Text => texts.push(parse_text(ch, theme)),
-            NodeKind::Button => buttons.push(parse_button(ch, theme)),
+            NodeKind::Button => buttons.push(parse_button(ch, theme, sizes)),
             NodeKind::Element => {
-                if let Some(el) = parse_element(ch, base_dir, theme) {
+                if let Some(el) = parse_element(ch, base_dir, theme, sizes) {
                     elements.push(el);
                 }
             }
@@ -2909,22 +4063,29 @@ fn parse_window(node: &UiNode, base_dir: Option<&Path>, theme: &ThemeColors) -> 
         }
     }
     let rect = Rect::new(
-        node.prop_i32("x").unwrap_or(100),
-        node.prop_i32("y").unwrap_or(80),
-        node.prop_i32("w").unwrap_or(460),
-        node.prop_i32("h").unwrap_or(280),
+        node.prop_i32_sized("x", sizes).unwrap_or(100),
+        node.prop_i32_sized("y", sizes).unwrap_or(80),
+        node.prop_i32_sized("w", sizes).unwrap_or(460),
+        node.prop_i32_sized("h", sizes).unwrap_or(280),
     );
-    let radius = node.prop_i32("radius").unwrap_or(12);
+    let radius = node.prop_i32_sized("radius", sizes).unwrap_or(15);
     let skin = load_window_skin(node, rect, radius, base_dir, theme);
     let resizable = node.prop_bool("resizable").unwrap_or_else(|| {
         skin.as_ref()
             .map(|s| s.data.resize_mode != ResizeMode::Fixed)
             .unwrap_or(true)
     });
+    let id = node.prop_str("id").unwrap_or("window").to_string();
+    let title = node.prop_str("title").unwrap_or("XiaraOS Window").to_string();
+    let icon = node
+        .prop_str("icon")
+        .map(|s| s.to_string())
+        .or_else(|| Some(infer_window_icon(&id, &title)));
 
     WindowItem {
-        id: node.prop_str("id").unwrap_or("window").to_string(),
-        title: node.prop_str("title").unwrap_or("XiaraOS Window").to_string(),
+        id,
+        title,
+        icon,
         rect,
         orig_size: (rect.w, rect.h),
         z: node.prop_i32("z").unwrap_or(0),
@@ -2959,7 +4120,12 @@ fn parse_window(node: &UiNode, base_dir: Option<&Path>, theme: &ThemeColors) -> 
     }
 }
 
-fn parse_menu(node: &UiNode, base_dir: Option<&Path>, theme: &ThemeColors) -> MenuPanel {
+fn parse_menu(
+    node: &UiNode,
+    base_dir: Option<&Path>,
+    theme: &ThemeColors,
+    sizes: &SizeVars,
+) -> MenuPanel {
     let mut items = Vec::new();
     let mut texts = Vec::new();
     let mut buttons = Vec::new();
@@ -2970,12 +4136,13 @@ fn parse_menu(node: &UiNode, base_dir: Option<&Path>, theme: &ThemeColors) -> Me
             NodeKind::Item => items.push(MenuItemEntry {
                 label: ch.label.clone().unwrap_or_default(),
                 action: ch.prop_str("action").unwrap_or("").to_string(),
+                icon: ch.prop_str("icon").map(|s| s.to_string()),
                 hovered: false,
             }),
             NodeKind::Text => texts.push(parse_text(ch, theme)),
-            NodeKind::Button => buttons.push(parse_button(ch, theme)),
+            NodeKind::Button => buttons.push(parse_button(ch, theme, sizes)),
             NodeKind::Element => {
-                if let Some(el) = parse_element(ch, base_dir, theme) {
+                if let Some(el) = parse_element(ch, base_dir, theme, sizes) {
                     elements.push(el);
                 }
             }
@@ -2995,12 +4162,12 @@ fn parse_menu(node: &UiNode, base_dir: Option<&Path>, theme: &ThemeColors) -> Me
     MenuPanel {
         id: node.prop_str("id").unwrap_or("menu").to_string(),
         rect: Rect::new(
-            node.prop_i32("x").unwrap_or(100),
-            node.prop_i32("y").unwrap_or(100),
-            node.prop_i32("w").unwrap_or(210),
-            node.prop_i32("h").unwrap_or(default_h),
+            node.prop_i32_sized("x", sizes).unwrap_or(100),
+            node.prop_i32_sized("y", sizes).unwrap_or(100),
+            node.prop_i32_sized("w", sizes).unwrap_or(210),
+            node.prop_i32_sized("h", sizes).unwrap_or(default_h),
         ),
-        radius: node.prop_i32("radius").unwrap_or(10),
+        radius: node.prop_i32_sized("radius", sizes).unwrap_or(10),
         color: opaque(
             node.prop_color_themed("color", theme)
                 .unwrap_or(theme.surface),

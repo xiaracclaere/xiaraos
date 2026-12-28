@@ -153,6 +153,16 @@ impl ThemeColors {
         )
     }
 
+    pub fn lighten(c: Color, amount: f32) -> Color {
+        let a = amount.clamp(0.0, 1.0);
+        Color::rgba(
+            (c.r as f32 + (255.0 - c.r as f32) * a).round().clamp(0.0, 255.0) as u8,
+            (c.g as f32 + (255.0 - c.g as f32) * a).round().clamp(0.0, 255.0) as u8,
+            (c.b as f32 + (255.0 - c.b as f32) * a).round().clamp(0.0, 255.0) as u8,
+            c.a,
+        )
+    }
+
     pub fn resolve(&self, raw: &str) -> Option<Color> {
         let key = raw.strip_prefix('$').unwrap_or(raw);
         if key.starts_with('#') {
@@ -161,6 +171,7 @@ impl ThemeColors {
         match key {
             "accent" => Some(self.accent),
             "accent_border" => Some(self.accent_border),
+            "accent_hover" => Some(Self::lighten(self.accent, 0.18)),
             "on_accent" => Some(self.on_accent),
             "background" | "bg" => Some(self.background),
             "surface" => Some(self.surface),
@@ -235,9 +246,73 @@ impl ThemeColors {
     }
 }
 
+/// Named size variables usable in `.xiaraui` (`w=btn_w`, `h=$btn_h`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SizeVars {
+    pub values: BTreeMap<String, i32>,
+}
+
+impl Default for SizeVars {
+    fn default() -> Self {
+        let mut values = BTreeMap::new();
+        for (k, v) in [
+            ("btn_w", 128),
+            ("btn_h", 40),
+            ("card_w", 556),
+            ("card_h", 74),
+            ("input_w", 280),
+            ("input_h", 38),
+            ("badge_w", 104),
+            ("badge_h", 28),
+            ("progress_w", 556),
+            ("progress_h", 16),
+            ("bar_h", 44),
+            ("menu_w", 264),
+            ("win_w", 520),
+            ("win_h", 310),
+        ] {
+            values.insert(k.to_string(), v);
+        }
+        Self { values }
+    }
+}
+
+impl SizeVars {
+    pub fn set_var(&mut self, name: &str, value: i32) {
+        self.values.insert(name.to_string(), value);
+    }
+
+    pub fn resolve(&self, raw: &str) -> Option<i32> {
+        let key = raw.strip_prefix('$').unwrap_or(raw);
+        if let Ok(n) = key.parse::<i32>() {
+            return Some(n);
+        }
+        self.values.get(key).copied()
+    }
+
+    pub fn apply_node(&mut self, node: &UiNode) {
+        // Pass 1: apply literal integers so sibling references see updated values.
+        for (k, v) in &node.props {
+            if let PropValue::Int(n) = v {
+                self.set_var(k, *n);
+            }
+        }
+        // Pass 2: resolve variable references.
+        let base = self.clone();
+        for (k, v) in &node.props {
+            if let PropValue::Text(s) = v {
+                if let Some(val) = base.resolve(s) {
+                    self.set_var(k, val);
+                }
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NodeKind {
     Theme,
+    Size,
     Desktop,
     Cursor,
     Bar,
@@ -256,6 +331,7 @@ impl NodeKind {
     pub fn from_keyword(s: &str) -> Option<Self> {
         match s {
             "theme" | "colors" => Some(Self::Theme),
+            "size" | "sizes" => Some(Self::Size),
             "desktop" => Some(Self::Desktop),
             "cursor" => Some(Self::Cursor),
             "bar" => Some(Self::Bar),
@@ -332,6 +408,14 @@ pub struct UiNode {
 impl UiNode {
     pub fn prop_i32(&self, key: &str) -> Option<i32> {
         self.props.get(key).and_then(PropValue::as_i32)
+    }
+
+    pub fn prop_i32_sized(&self, key: &str, sizes: &SizeVars) -> Option<i32> {
+        match self.props.get(key)? {
+            PropValue::Int(v) => Some(*v),
+            PropValue::Text(s) => sizes.resolve(s),
+            _ => None,
+        }
     }
 
     pub fn prop_bool(&self, key: &str) -> Option<bool> {

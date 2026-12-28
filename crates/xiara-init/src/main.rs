@@ -78,6 +78,19 @@ fn mount_apps_and_switch_root() {
         return;
     }
 
+    // Optionally mount persistent writable ext4 data disk /dev/vdb at /data
+    let data_dev = Path::new("/dev/vdb");
+    let mut data_mounted = false;
+    for _ in 0..10 {
+        if data_dev.exists() {
+            if mount_fs("/dev/vdb", "/data", "ext4", 0, None) {
+                data_mounted = true;
+            }
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+
     // Create real tmpfs root so bubblewrap's pivot_root() works and overlayfs merges /apps cleanly.
     if !mount_fs("tmpfs", "/newroot", "tmpfs", 0, None) {
         return;
@@ -92,31 +105,76 @@ fn mount_apps_and_switch_root() {
         "/newroot/usr",
         "/newroot/lib64",
         "/newroot/etc",
+        "/newroot/var",
         "/newroot/apps",
     ] {
         let _ = fs::create_dir_all(d);
     }
 
-    let ok_usr = mount_fs(
-        "overlay",
-        "/newroot/usr",
-        "overlay",
-        libc::MS_RDONLY,
-        Some("lowerdir=/usr:/apps/usr"),
-    );
-    let lib64_opts = if Path::new("/apps/lib64").is_dir() {
-        "lowerdir=/lib64:/apps/usr/lib64:/apps/lib64"
+    let (usr_upper, usr_work, lib64_upper, lib64_work, etc_upper, etc_work) = if data_mounted {
+        let _ = fs::create_dir_all("/newroot/data");
+        for d in [
+            "/data/usr_upper",
+            "/data/usr_work",
+            "/data/lib64_upper",
+            "/data/lib64_work",
+            "/data/etc_upper",
+            "/data/etc_work",
+            "/data/var",
+            "/data/var/lib/pacman",
+            "/data/var/cache/pacman/pkg",
+            "/data/var/lib/flatpak",
+            "/data/var/log",
+            "/data/var/tmp",
+        ] {
+            let _ = fs::create_dir_all(d);
+        }
+        mount_bind("/data/var", "/newroot/var");
+        println!("[xiara-init] using persistent /dev/vdb (/data) for writable overlay and /var");
+        (
+            "/data/usr_upper",
+            "/data/usr_work",
+            "/data/lib64_upper",
+            "/data/lib64_work",
+            "/data/etc_upper",
+            "/data/etc_work",
+        )
     } else {
-        "lowerdir=/lib64:/apps/usr/lib64"
+        for d in [
+            "/newroot/var/lib/pacman",
+            "/newroot/var/cache/pacman/pkg",
+            "/newroot/var/lib/flatpak",
+            "/newroot/var/log",
+            "/newroot/var/tmp",
+            "/newroot/.ovl/usr_upper",
+            "/newroot/.ovl/usr_work",
+            "/newroot/.ovl/lib64_upper",
+            "/newroot/.ovl/lib64_work",
+            "/newroot/.ovl/etc_upper",
+            "/newroot/.ovl/etc_work",
+        ] {
+            let _ = fs::create_dir_all(d);
+        }
+        (
+            "/newroot/.ovl/usr_upper",
+            "/newroot/.ovl/usr_work",
+            "/newroot/.ovl/lib64_upper",
+            "/newroot/.ovl/lib64_work",
+            "/newroot/.ovl/etc_upper",
+            "/newroot/.ovl/etc_work",
+        )
     };
-    let ok_lib64 = mount_fs("overlay", "/newroot/lib64", "overlay", libc::MS_RDONLY, Some(lib64_opts));
-    let ok_etc = mount_fs(
-        "overlay",
-        "/newroot/etc",
-        "overlay",
-        libc::MS_RDONLY,
-        Some("lowerdir=/etc:/apps/etc"),
-    );
+
+    let usr_opts = format!("lowerdir=/usr:/apps/usr,upperdir={usr_upper},workdir={usr_work}");
+    let ok_usr = mount_fs("overlay", "/newroot/usr", "overlay", 0, Some(&usr_opts));
+    let lib64_opts = if Path::new("/apps/lib64").is_dir() {
+        format!("lowerdir=/lib64:/apps/usr/lib64:/apps/lib64,upperdir={lib64_upper},workdir={lib64_work}")
+    } else {
+        format!("lowerdir=/lib64:/apps/usr/lib64,upperdir={lib64_upper},workdir={lib64_work}")
+    };
+    let ok_lib64 = mount_fs("overlay", "/newroot/lib64", "overlay", 0, Some(&lib64_opts));
+    let etc_opts = format!("lowerdir=/etc:/apps/etc,upperdir={etc_upper},workdir={etc_work}");
+    let ok_etc = mount_fs("overlay", "/newroot/etc", "overlay", 0, Some(&etc_opts));
     if !ok_usr || !ok_lib64 || !ok_etc {
         eprintln!("[xiara-init] overlayfs setup failed; continuing on initramfs");
         return;
@@ -129,6 +187,9 @@ fn mount_apps_and_switch_root() {
     mount_move("/run", "/newroot/run");
     mount_move("/tmp", "/newroot/tmp");
     mount_move("/apps", "/newroot/apps");
+    if data_mounted {
+        mount_move("/data", "/newroot/data");
+    }
 
     if let Err(e) = std::env::set_current_dir("/newroot") {
         eprintln!("[xiara-init] chdir /newroot failed: {e}");
@@ -161,8 +222,19 @@ fn mount_apps_and_switch_root() {
         return;
     }
     let _ = std::env::set_current_dir("/");
-    if Path::new("/usr/bin/bash").exists() && !Path::new("/bin/sh").exists() {
-        let _ = std::os::unix::fs::symlink("/usr/bin/bash", "/bin/sh");
+    if Path::new("/usr/bin/bash").exists() {
+        if fs::symlink_metadata("/bin/sh").is_err() {
+            let _ = std::os::unix::fs::symlink("/usr/bin/bash", "/bin/sh");
+        }
+        if fs::symlink_metadata("/bin/bash").is_err() {
+            let _ = std::os::unix::fs::symlink("/usr/bin/bash", "/bin/bash");
+        }
+    }
+    if fs::symlink_metadata("/etc/mtab").is_err() {
+        let _ = std::os::unix::fs::symlink("/proc/self/mounts", "/etc/mtab");
+    }
+    if fs::symlink_metadata("/lib").is_err() {
+        let _ = std::os::unix::fs::symlink("/usr/lib", "/lib");
     }
     println!("[xiara-init] switched root with /apps overlay mounted");
 }
@@ -253,12 +325,67 @@ fn main() {
     mount_fs("tmpfs", "/tmp", "tmpfs", 0, None);
     let _ = fs::create_dir_all("/tmp/cache");
     let _ = fs::create_dir_all("/tmp/home");
+    let _ = fs::create_dir_all("/tmp/home/.config/gtk-3.0");
+    let _ = fs::create_dir_all("/tmp/home/.config/gtk-4.0");
+    let _ = fs::create_dir_all("/tmp/home/.vscode/User");
+    let _ = fs::create_dir_all("/tmp/home/.config/Code - OSS/User");
     let _ = fs::write(
         "/tmp/home/Welcome.txt",
         "Welcome to XiaraOS!\n\n\
 Try opening this file in Geany, browsing /tmp/home in Thunar,\n\
 or launching Foot Terminal and htop from the Apps menu.\n",
     );
+    let _ = fs::write(
+        "/tmp/home/.config/code-flags.conf",
+        "--no-sandbox\n\
+--user-data-dir=/tmp/home/.vscode\n\
+--ozone-platform=wayland\n\
+--enable-features=UseOzonePlatform\n\
+--disable-gpu-sandbox\n\
+--disable-gpu\n",
+    );
+    let vscode_settings = "{\n\
+  \"window.titleBarStyle\": \"native\",\n\
+  \"window.customTitleBarVisibility\": \"never\",\n\
+  \"window.dialogStyle\": \"native\"\n\
+}\n";
+    for sp in [
+        "/tmp/home/.vscode/User/settings.json",
+        "/tmp/home/.config/Code - OSS/User/settings.json",
+    ] {
+        if !Path::new(sp).exists() {
+            let _ = fs::write(sp, vscode_settings);
+        }
+    }
+    let gtk_settings = "[Settings]\n\
+gtk-decoration-layout=:\n\
+gtk-dialogs-use-header=0\n";
+    let gtk_css = "button.titlebutton,\n\
+windowcontrols,\n\
+windowcontrols > button,\n\
+headerbar > button.close,\n\
+headerbar > button.maximize,\n\
+headerbar > button.minimize,\n\
+.titlebar .titlebutton {\n\
+  min-width: 0;\n\
+  min-height: 0;\n\
+  padding: 0;\n\
+  margin: 0;\n\
+  border: none;\n\
+  opacity: 0;\n\
+}\n\
+decoration,\n\
+decoration:backdrop,\n\
+window.csd decoration {\n\
+  box-shadow: none;\n\
+  margin: 0;\n\
+  padding: 0;\n\
+  border: none;\n\
+}\n";
+    for sub in ["gtk-3.0", "gtk-4.0"] {
+        let _ = fs::write(format!("/tmp/home/.config/{sub}/settings.ini"), gtk_settings);
+        let _ = fs::write(format!("/tmp/home/.config/{sub}/gtk.css"), gtk_css);
+    }
 
     mount_apps_and_switch_root();
 
@@ -281,8 +408,14 @@ or launching Foot Terminal and htop from the Apps menu.\n",
         .env("WLR_BACKENDS", "drm")
         .env("XIARA_EVDEV_INPUT", "1")
         .env("WLR_RENDERER", "pixman")
-        .env("LD_LIBRARY_PATH", "/usr/lib64:/lib64")
-        .env("PATH", "/usr/bin:/bin")
+        .env("LD_LIBRARY_PATH", "/usr/lib64:/lib64:/usr/lib")
+        .env("PATH", "/usr/local/bin:/usr/bin:/bin")
+        .env("SSL_CERT_FILE", "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem")
+        .env("XDG_CONFIG_HOME", "/tmp/home/.config")
+        .env("GTK_CSD", "0")
+        .env("QT_WAYLAND_DISABLE_WINDOWDECORATION", "1")
+        .env("SDL_VIDEO_WAYLAND_ALLOW_LIBDECOR", "0")
+        .env("ELECTRON_OZONE_PLATFORM_HINT", "wayland")
         .env("SHELL", "/usr/bin/bash")
         .env("TERMINFO", "/usr/share/terminfo")
         .env("TERM", "foot")

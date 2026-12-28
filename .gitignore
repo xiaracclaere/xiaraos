@@ -5,3 +5,9 @@
 *.ppm
 __pycache__/
 *.pyc
+/AGENTS.md
+/GEMINI.md
+/.agents/
+/.agent/
+/_agents/
+/_agent/

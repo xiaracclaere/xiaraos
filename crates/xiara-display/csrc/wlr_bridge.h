@@ -61,6 +61,9 @@ typedef struct {
     double surface_y;
     uint32_t focused_client_id;
     uint32_t close_client_id;
+    int32_t req_width;
+    int32_t req_height;
+    int32_t req_res_change;
 } xiara_input_result_t;
 
 typedef void (*xiara_frame_cb_t)(

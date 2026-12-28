@@ -18,7 +18,7 @@ setup:
 		vulkan-headers vulkan-loader-devel vulkan-tools mesa-vulkan-drivers \
 		bc bison flex perl openssl-devel elfutils-libelf-devel cpio zstd tar xz curl \
 		qemu-system-x86 edk2-ovmf mtools dosfstools e2fsprogs glslc glslang \
-		foot htop geany thunar galculator ristretto
+		foot htop geany thunar galculator ristretto pacman flatpak
 
 build:
 	$(RUN) cargo build --workspace

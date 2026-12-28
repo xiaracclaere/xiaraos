@@ -6,6 +6,7 @@ OUT_DIR="${ROOT_DIR}/os/out"
 KERNEL="${OUT_DIR}/bzImage"
 INITRD="${OUT_DIR}/initramfs.cpio.zst"
 APPS_IMG="${OUT_DIR}/xiara-apps.ext4"
+DATA_IMG="${OUT_DIR}/xiara-data.ext4"
 
 if [[ ! -f "${KERNEL}" ]]; then
   echo "Missing ${KERNEL}. Run os/scripts/build-kernel.sh first." >&2
@@ -66,17 +67,24 @@ elif [[ "${1:-}" == "--firefox-test" ]]; then
     -no-reboot
   cat "${LOG_FILE}"
 else
+  if [[ ! -f "${DATA_IMG}" ]]; then
+    echo "[run-qemu] Creating sparse 8G persistent data disk: ${DATA_IMG}"
+    truncate -s 8G "${DATA_IMG}"
+    mkfs.ext4 -F -q -L XIARA_DATA "${DATA_IMG}"
+  fi
+  DATA_ARGS=(-drive "file=${DATA_IMG},if=virtio,format=raw")
   exec qemu-system-x86_64 \
     "${KVM_ARGS[@]}" -m 4G -smp 4 \
     -kernel "${KERNEL}" \
     -initrd "${INITRD}" \
     "${APPS_ARGS[@]}" \
+    "${DATA_ARGS[@]}" \
     "${NET_ARGS[@]}" \
     -append "console=ttyS0 rootfstype=tmpfs ip=dhcp" \
     -vga none \
-    -device virtio-gpu-pci \
+    -device virtio-gpu-pci,edid=on \
     -device virtio-keyboard-pci \
     -device virtio-tablet-pci \
-    -display gtk \
+    -display gtk,zoom-to-fit=on \
     -serial stdio
 fi

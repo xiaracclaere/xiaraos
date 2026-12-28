@@ -1,10 +1,10 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use xiara_display::{
     ClientEvent, ClientPlacementC, CursorSprite, DisplayHandler, DisplayRect, FrameResult,
@@ -13,6 +13,15 @@ use xiara_display::{
 use xiara_lang::load_directory;
 use xiara_render::{render_cursor_sprite, ActionResult, LlrRenderer, Scene};
 use xiara_vulkan::{ShaderParams, VulkanMakeup};
+
+#[derive(Debug, Clone)]
+struct DesktopAppEntry {
+    id: String,
+    name: String,
+    exec: String,
+    icon_kind: String,
+    terminal: bool,
+}
 
 struct AppState {
     ui_dir: PathBuf,
@@ -31,11 +40,15 @@ struct AppState {
     exit_code: i32,
     spawned_children: Vec<Child>,
     pending_close_client: Option<u32>,
+    pending_resolution: Option<(i32, i32)>,
     pointer_down_client: Option<u32>,
     auto_launch: Option<String>,
     expected_clients: usize,
     mapped_clients_seen: usize,
     mapped_at_frame: Option<u64>,
+    loading_until: Option<Instant>,
+    last_frame_time: Instant,
+    desktop_apps: HashMap<String, DesktopAppEntry>,
     custom_handlers: HashMap<String, Box<dyn FnMut(&mut Scene)>>,
 }
 
@@ -100,7 +113,7 @@ impl AppState {
             );
         }
 
-        Ok(Self {
+        let mut state = Self {
             ui_dir,
             mtimes,
             last_poll: Instant::now(),
@@ -117,6 +130,7 @@ impl AppState {
             exit_code: 0,
             spawned_children: Vec::new(),
             pending_close_client: None,
+            pending_resolution: None,
             pointer_down_client: None,
             auto_launch: env::var("XIARA_AUTO_LAUNCH").ok().filter(|s| !s.is_empty()),
             expected_clients: env::var("XIARA_STOP_ON_CLIENT_MAP")
@@ -125,8 +139,42 @@ impl AppState {
                 .unwrap_or(0),
             mapped_clients_seen: 0,
             mapped_at_frame: None,
+            loading_until: None,
+            last_frame_time: Instant::now(),
+            desktop_apps: HashMap::new(),
             custom_handlers,
-        })
+        };
+        state.refresh_discovered_apps();
+        Ok(state)
+    }
+
+    fn refresh_discovered_apps(&mut self) {
+        let entries = scan_desktop_apps();
+        let mut map = HashMap::with_capacity(entries.len());
+        let mut menu_items = Vec::with_capacity(entries.len());
+        for entry in entries {
+            menu_items.push((
+                entry.name.clone(),
+                format!("launch_desktop:{}", entry.id),
+                entry.icon_kind.clone(),
+            ));
+            map.insert(entry.id.clone(), entry);
+        }
+        let changed = map.len() != self.desktop_apps.len()
+            || map.keys().any(|k| !self.desktop_apps.contains_key(k));
+        self.desktop_apps = map;
+        self.scene.sync_discovered_apps(&menu_items);
+        if changed && !menu_items.is_empty() {
+            println!(
+                "[xiaraui] discovered {} extra app(s) in Apps menu: {}",
+                menu_items.len(),
+                menu_items
+                    .iter()
+                    .map(|(n, _, _)| n.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
     }
 
     fn maybe_hot_reload(&mut self) {
@@ -231,8 +279,12 @@ impl AppState {
         candidates.into_iter().find(|p| p.exists())
     }
 
-    fn ensure_gtk_no_csd_config() -> &'static str {
-        let gtk_cfg_home = "/tmp/xiara-gtk-config";
+    fn ensure_gtk_no_csd_config() -> String {
+        let gtk_cfg_home = env::var("XDG_CONFIG_HOME")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .or_else(|| env::var("HOME").ok().filter(|s| !s.is_empty()).map(|h| format!("{h}/.config")))
+            .unwrap_or_else(|| "/tmp/xiara-gtk-config".to_string());
         let settings = "[Settings]\n\
 gtk-decoration-layout=:\n\
 gtk-dialogs-use-header=0\n";
@@ -267,6 +319,26 @@ window.csd decoration {\n\
         gtk_cfg_home
     }
 
+    fn apply_global_nocsd_env(cmd: &mut Command, sock: &str, use_preload: bool) {
+        let cfg_home = Self::ensure_gtk_no_csd_config();
+        cmd.env_remove("DISPLAY")
+            .env_remove("DBUS_SESSION_BUS_ADDRESS")
+            .env_remove("XDG_ACTIVATION_TOKEN")
+            .env("XDG_CONFIG_HOME", cfg_home)
+            .env("WAYLAND_DISPLAY", sock)
+            .env("GDK_BACKEND", "wayland")
+            .env("QT_QPA_PLATFORM", "wayland")
+            .env("QT_WAYLAND_DISABLE_WINDOWDECORATION", "1")
+            .env("GTK_CSD", "0")
+            .env("SDL_VIDEO_WAYLAND_ALLOW_LIBDECOR", "0")
+            .env("ELECTRON_OZONE_PLATFORM_HINT", "wayland");
+        if use_preload {
+            if let Some(nocsd) = Self::resolve_nocsd_lib() {
+                cmd.env("LD_PRELOAD", nocsd);
+            }
+        }
+    }
+
     fn ensure_foot_config() -> &'static str {
         let cfg = "/tmp/xiara-foot.ini";
         let _ = fs::write(
@@ -295,7 +367,6 @@ button-width=0\n",
             );
             return;
         };
-        let gtk_cfg_home = Self::ensure_gtk_no_csd_config();
         let is_standalone = env::var("XIARA_OS_STANDALONE").as_deref() == Ok("1");
         let log_path = format!("/tmp/xiara-{bin_name}.log");
         let (out_io, err_io) = if is_standalone {
@@ -306,27 +377,16 @@ button-width=0\n",
         println!("[xiaraui] launching {display_name} embedded on WAYLAND_DISPLAY={sock}");
         let _ = std::io::stdout().flush();
         let mut cmd = Command::new(bin);
-        if let Some(nocsd) = Self::resolve_nocsd_lib() {
-            cmd.env("LD_PRELOAD", nocsd);
-        }
-        cmd.env_remove("DISPLAY")
-            .env_remove("DBUS_SESSION_BUS_ADDRESS")
-            .env_remove("XDG_ACTIVATION_TOKEN")
-            .env("XDG_CONFIG_HOME", gtk_cfg_home)
-            .env("GTK_CSD", "0")
-            .env("WAYLAND_DISPLAY", sock)
-            .env("GDK_BACKEND", "wayland")
-            .args(args)
+        Self::apply_global_nocsd_env(&mut cmd, sock, true);
+        cmd.args(args)
             .stdin(Stdio::null())
             .stdout(out_io)
             .stderr(err_io);
         match cmd.spawn() {
             Ok(child) => {
                 self.spawned_children.push(child);
-                self.show_status_notification(
-                    &format!("Launching {display_name}..."),
-                    "Embedding over Wayland.",
-                );
+                self.loading_until = Some(Instant::now() + Duration::from_secs(4));
+                self.scene.set_loading_bg(true);
             }
             Err(e) => {
                 eprintln!("[xiaraui] failed to spawn {display_name}: {e}");
@@ -357,9 +417,8 @@ button-width=0\n",
         println!("[xiaraui] launching {display_name} embedded on WAYLAND_DISPLAY={sock}");
         let _ = std::io::stdout().flush();
         let mut cmd = Command::new(foot_bin);
-        cmd.env_remove("DISPLAY")
-            .env("WAYLAND_DISPLAY", sock)
-            .args(["-c", cfg, "-T", title])
+        Self::apply_global_nocsd_env(&mut cmd, sock, true);
+        cmd.args(["-c", cfg, "-T", title])
             .args(extra_args)
             .stdin(Stdio::null())
             .stdout(out_io)
@@ -367,10 +426,8 @@ button-width=0\n",
         match cmd.spawn() {
             Ok(child) => {
                 self.spawned_children.push(child);
-                self.show_status_notification(
-                    &format!("Launching {display_name}..."),
-                    "Embedding over Wayland.",
-                );
+                self.loading_until = Some(Instant::now() + Duration::from_secs(4));
+                self.scene.set_loading_bg(true);
             }
             Err(e) => {
                 eprintln!("[xiaraui] failed to spawn {display_name}: {e}");
@@ -457,10 +514,8 @@ user_pref(\"browser.tabs.inTitlebar\", 1);\n",
                 match cmd.spawn() {
                     Ok(child) => {
                         self.spawned_children.push(child);
-                        self.show_status_notification(
-                            "Launching Firefox...",
-                            "Embedding over Wayland.",
-                        );
+                        self.loading_until = Some(Instant::now() + Duration::from_secs(4));
+                        self.scene.set_loading_bg(true);
                     }
                     Err(e) => {
                         eprintln!("[xiaraui] failed to spawn firefox: {e}");
@@ -519,23 +574,18 @@ user_pref(\"browser.tabs.inTitlebar\", 1);\n",
                 let _ = std::io::stdout().flush();
                 let (out_io, err_io) = Self::open_app_log("/tmp/xiara-paint.log");
                 let mut cmd = Command::new("python3");
+                Self::apply_global_nocsd_env(&mut cmd, &sock, false);
                 cmd.arg(&script)
-                    .env_remove("DISPLAY")
                     .env_remove("QT_QPA_PLATFORMTHEME")
                     .env_remove("XDG_CURRENT_DESKTOP")
-                    .env("WAYLAND_DISPLAY", &sock)
-                    .env("QT_QPA_PLATFORM", "wayland")
-                    .env("GDK_BACKEND", "wayland")
                     .stdin(Stdio::null())
                     .stdout(out_io)
                     .stderr(err_io);
                 match cmd.spawn() {
                     Ok(child) => {
                         self.spawned_children.push(child);
-                        self.show_status_notification(
-                            "Launching XiaraPaint...",
-                            "Embedding Qt6 over Wayland.",
-                        );
+                        self.loading_until = Some(Instant::now() + Duration::from_secs(4));
+                        self.scene.set_loading_bg(true);
                     }
                     Err(e) => {
                         eprintln!("[xiaraui] failed to spawn XiaraPaint: {e}");
@@ -547,7 +597,65 @@ user_pref(\"browser.tabs.inTitlebar\", 1);\n",
                 }
             }
             other => {
-                eprintln!("[xiaraui] unknown external app: {other}");
+                if let Some(desktop_id) = other.strip_prefix("desktop:") {
+                    if let Some(entry) = self.desktop_apps.get(desktop_id).cloned() {
+                        let parts = parse_desktop_exec(&entry.exec);
+                        if let Some((prog, args)) = parts.split_first() {
+                            if entry.terminal {
+                                let mut foot_args = vec!["-e", prog.as_str()];
+                                for a in args {
+                                    foot_args.push(a.as_str());
+                                }
+                                self.spawn_foot_app(&entry.name, &entry.name, &foot_args, &sock);
+                            } else {
+                                let bin_path = if Path::new(prog).is_absolute() {
+                                    PathBuf::from(prog)
+                                } else if let Some(found) = Self::find_bin(prog) {
+                                    found
+                                } else {
+                                    PathBuf::from(prog)
+                                };
+                                let is_standalone = env::var("XIARA_OS_STANDALONE").as_deref() == Ok("1");
+                                let log_path = format!("/tmp/xiara-app-{}.log", entry.id);
+                                let (out_io, err_io) = if is_standalone {
+                                    (Stdio::inherit(), Stdio::inherit())
+                                } else {
+                                    Self::open_app_log(&log_path)
+                                };
+                                println!(
+                                    "[xiaraui] launching {} ({}) embedded on WAYLAND_DISPLAY={sock}",
+                                    entry.name,
+                                    bin_path.display()
+                                );
+                                let _ = std::io::stdout().flush();
+                                let mut cmd = Command::new(&bin_path);
+                                Self::apply_global_nocsd_env(&mut cmd, &sock, true);
+                                cmd.args(args)
+                                    .stdin(Stdio::null())
+                                    .stdout(out_io)
+                                    .stderr(err_io);
+                                match cmd.spawn() {
+                                    Ok(child) => {
+                                        self.spawned_children.push(child);
+                                        self.loading_until = Some(Instant::now() + Duration::from_secs(4));
+                                        self.scene.set_loading_bg(true);
+                                    }
+                                    Err(e) => {
+                                        eprintln!("[xiaraui] failed to spawn {}: {e}", entry.name);
+                                        self.show_status_notification(
+                                            &format!("{} Error", entry.name),
+                                            &format!("See {log_path}"),
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        eprintln!("[xiaraui] desktop app not found: {desktop_id}");
+                    }
+                } else {
+                    eprintln!("[xiaraui] unknown external app: {other}");
+                }
             }
         }
     }
@@ -569,6 +677,16 @@ user_pref(\"browser.tabs.inTitlebar\", 1);\n",
 
         self.maybe_hot_reload();
         self.update_clock();
+        let now = Instant::now();
+        let dt = now.duration_since(self.last_frame_time).as_secs_f32().min(0.1);
+        self.last_frame_time = now;
+        if let Some(until) = self.loading_until {
+            if now >= until {
+                self.loading_until = None;
+                self.scene.set_loading_bg(false);
+            }
+        }
+        self.scene.tick_cursor_animation(dt);
 
         // Force full shader refresh for animated shader mode 2.
         if self.scene.shader_mode == 2 {
@@ -720,6 +838,10 @@ user_pref(\"browser.tabs.inTitlebar\", 1);\n",
                 self.pending_close_client = Some(cid);
                 false
             }
+            ActionResult::SetResolution(w, h) => {
+                self.pending_resolution = Some((w, h));
+                false
+            }
             ActionResult::LaunchApp(app) => {
                 self.launch_external_app(&app);
                 false
@@ -787,6 +909,15 @@ user_pref(\"browser.tabs.inTitlebar\", 1);\n",
                         272 => {
                             let hit_client = self.scene.hit_test_client_content(mx, my);
                             let action = self.scene.left_click();
+                            if self
+                                .scene
+                                .menu
+                                .apps_menu
+                                .as_ref()
+                                .is_some_and(|m| m.visible)
+                            {
+                                self.refresh_discovered_apps();
+                            }
                             res.should_stop = self.dispatch_action_result(action);
                             if !res.should_stop && !self.scene.is_dragging_or_resizing() {
                                 if let Some((cid, sx, sy)) = hit_client {
@@ -885,8 +1016,220 @@ user_pref(\"browser.tabs.inTitlebar\", 1);\n",
 
         res.focused_client_id = self.scene.focused_client.unwrap_or(0);
         res.close_client_id = self.pending_close_client.take().unwrap_or(0);
+        res.req_resolution = self.pending_resolution.take();
         res
     }
+}
+
+fn infer_icon_kind(icon: &str, name: &str, categories: &str) -> String {
+    let haystack = format!("{} {} {}", icon, name, categories).to_lowercase();
+    if haystack.contains("vscode") || haystack.contains("code-oss") || haystack.contains("code - oss") {
+        "code".to_string()
+    } else if haystack.contains("firefox") || haystack.contains("browser") || haystack.contains("webbrowser") {
+        "browser".to_string()
+    } else if haystack.contains("terminal") || haystack.contains("konsole") || haystack.contains("alacritty") || haystack.contains("kitty") {
+        "terminal".to_string()
+    } else if haystack.contains("thunar") || haystack.contains("filemanager") || haystack.contains("nautilus") || haystack.contains("dolphin") {
+        "files".to_string()
+    } else if haystack.contains("calc") {
+        "calculator".to_string()
+    } else if haystack.contains("ristretto") || haystack.contains("image") || haystack.contains("photo") || haystack.contains("graphics") {
+        "image".to_string()
+    } else if haystack.contains("game") {
+        "game".to_string()
+    } else if haystack.contains("audio") || haystack.contains("video") || haystack.contains("media") || haystack.contains("vlc") || haystack.contains("mpv") {
+        "media".to_string()
+    } else if haystack.contains("editor") || haystack.contains("ide") || haystack.contains("development") || haystack.contains("geany") {
+        "editor".to_string()
+    } else if haystack.contains("monitor") || haystack.contains("htop") || haystack.contains("btop") {
+        "monitor".to_string()
+    } else if haystack.contains("paint") || haystack.contains("gimp") || haystack.contains("krita") {
+        "paint".to_string()
+    } else {
+        "app".to_string()
+    }
+}
+
+fn parse_desktop_exec(exec: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    let mut chars = exec.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match quote {
+            Some(q) if ch == q => {
+                quote = None;
+            }
+            Some(_) => {
+                if ch == '\\' {
+                    if let Some(next) = chars.next() {
+                        cur.push(next);
+                    }
+                } else {
+                    cur.push(ch);
+                }
+            }
+            None => match ch {
+                '"' | '\'' => quote = Some(ch),
+                c if c.is_whitespace() => {
+                    if !cur.is_empty() {
+                        args.push(std::mem::take(&mut cur));
+                    }
+                }
+                '\\' => {
+                    if let Some(next) = chars.next() {
+                        cur.push(next);
+                    }
+                }
+                _ => cur.push(ch),
+            },
+        }
+    }
+    if !cur.is_empty() {
+        args.push(cur);
+    }
+    args.retain(|tok| {
+        !matches!(
+            tok.as_str(),
+            "%f" | "%F" | "%u" | "%U" | "%i" | "%c" | "%k" | "%d" | "%D" | "%n" | "%N" | "%v" | "%m"
+        )
+    });
+    args
+}
+
+fn is_skipped_desktop_stem(stem: &str) -> bool {
+    let s = stem.to_lowercase();
+    if s.ends_with("-url-handler") {
+        return true;
+    }
+    if s.starts_with("xdg-desktop-portal")
+        || s.starts_with("geoclue")
+        || s.starts_with("panel-")
+        || s.starts_with("avahi-")
+    {
+        return true;
+    }
+    matches!(
+        s.as_str(),
+        "firefox"
+            | "org.mozilla.firefox"
+            | "thunar"
+            | "thunar-bulk-rename"
+            | "thunar-settings"
+            | "geany"
+            | "foot"
+            | "foot-server"
+            | "footclient"
+            | "htop"
+            | "galculator"
+            | "ristretto"
+            | "org.xfce.ristretto"
+            | "qemu"
+            | "xterm"
+            | "bssh"
+            | "bvnc"
+            | "qv4l2"
+            | "qvidcap"
+            | "lstopo"
+    )
+}
+
+fn scan_desktop_apps() -> Vec<DesktopAppEntry> {
+    let mut dirs = vec![
+        PathBuf::from("/usr/share/applications"),
+        PathBuf::from("/usr/local/share/applications"),
+        PathBuf::from("/var/lib/flatpak/exports/share/applications"),
+    ];
+    if let Ok(home) = env::var("HOME") {
+        if !home.is_empty() {
+            dirs.push(PathBuf::from(format!("{home}/.local/share/applications")));
+            dirs.push(PathBuf::from(format!(
+                "{home}/.local/share/flatpak/exports/share/applications"
+            )));
+        }
+    }
+
+    let mut seen_names = HashSet::new();
+    let mut entries = Vec::new();
+    for dir in dirs {
+        let Ok(read) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for item in read.flatten() {
+            let path = item.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("desktop") {
+                continue;
+            }
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if is_skipped_desktop_stem(stem) {
+                continue;
+            }
+            let Ok(content) = fs::read_to_string(&path) else {
+                continue;
+            };
+            let mut in_entry = false;
+            let mut app_type = String::new();
+            let mut name = String::new();
+            let mut exec = String::new();
+            let mut icon = String::new();
+            let mut categories = String::new();
+            let mut no_display = false;
+            let mut hidden = false;
+            let mut terminal = false;
+
+            for raw in content.lines() {
+                let line = raw.trim();
+                if line.is_empty() || line.starts_with('#') {
+                    continue;
+                }
+                if line.starts_with('[') && line.ends_with(']') {
+                    if in_entry {
+                        break;
+                    }
+                    in_entry = line == "[Desktop Entry]";
+                    continue;
+                }
+                if !in_entry {
+                    continue;
+                }
+                if let Some((k, v)) = line.split_once('=') {
+                    let key = k.trim();
+                    let val = v.trim();
+                    match key {
+                        "Type" => app_type = val.to_string(),
+                        "Name" if name.is_empty() => name = val.to_string(),
+                        "Exec" if exec.is_empty() => exec = val.to_string(),
+                        "Icon" if icon.is_empty() => icon = val.to_string(),
+                        "Categories" => categories = val.to_string(),
+                        "NoDisplay" => no_display = val.eq_ignore_ascii_case("true"),
+                        "Hidden" => hidden = val.eq_ignore_ascii_case("true"),
+                        "Terminal" => terminal = val.eq_ignore_ascii_case("true"),
+                        _ => {}
+                    }
+                }
+            }
+
+            if app_type != "Application" || no_display || hidden || name.is_empty() || exec.is_empty() {
+                continue;
+            }
+            let norm_name = name.to_lowercase();
+            if !seen_names.insert(norm_name) {
+                continue;
+            }
+            let icon_kind = infer_icon_kind(&icon, &name, &categories);
+            entries.push(DesktopAppEntry {
+                id: stem.to_string(),
+                name,
+                exec,
+                icon_kind,
+                terminal,
+            });
+        }
+    }
+    entries.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    entries
 }
 
 fn resolve_ui_dir() -> PathBuf {
@@ -961,6 +1304,8 @@ impl DisplayHandler for AppState {
                 if self.expected_clients > 0 && self.mapped_clients_seen >= self.expected_clients {
                     self.mapped_at_frame = Some(self.frame_count);
                 }
+                self.loading_until = None;
+                self.scene.set_loading_bg(false);
                 self.scene.add_client_window(client_id, title, width, height);
             }
             ClientEvent::TitleChanged { client_id, title } => {

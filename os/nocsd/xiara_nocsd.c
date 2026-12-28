@@ -3,6 +3,7 @@
 #include <stddef.h>
 
 typedef void (*set_decorated_fn)(void *window, int setting);
+typedef void (*set_layout_fn)(void *bar, const char *layout);
 typedef void (*widget_fn)(void *widget);
 typedef size_t (*get_type_fn)(void);
 typedef int (*is_a_fn)(void *instance, size_t iface_type);
@@ -70,5 +71,82 @@ void gtk_widget_show(void *widget) {
     }
     if (real_fn) {
         real_fn(widget);
+    }
+}
+
+void gtk_header_bar_set_show_title_buttons(void *bar, int setting) {
+    (void)setting;
+    static set_decorated_fn real_fn = NULL;
+    if (!real_fn) {
+        real_fn = (set_decorated_fn)dlsym(RTLD_NEXT, "gtk_header_bar_set_show_title_buttons");
+    }
+    if (real_fn) {
+        real_fn(bar, 0);
+    }
+}
+
+void gtk_header_bar_set_show_close_button(void *bar, int setting) {
+    (void)setting;
+    static set_decorated_fn real_fn = NULL;
+    if (!real_fn) {
+        real_fn = (set_decorated_fn)dlsym(RTLD_NEXT, "gtk_header_bar_set_show_close_button");
+    }
+    if (real_fn) {
+        real_fn(bar, 0);
+    }
+}
+
+void gtk_header_bar_set_decoration_layout(void *bar, const char *layout) {
+    (void)layout;
+    static set_layout_fn real_fn = NULL;
+    if (!real_fn) {
+        real_fn = (set_layout_fn)dlsym(RTLD_NEXT, "gtk_header_bar_set_decoration_layout");
+    }
+    if (real_fn) {
+        real_fn(bar, ":");
+    }
+}
+
+void adw_header_bar_set_show_start_title_buttons(void *bar, int setting) {
+    (void)setting;
+    static set_decorated_fn real_fn = NULL;
+    if (!real_fn) {
+        real_fn = (set_decorated_fn)dlsym(RTLD_NEXT, "adw_header_bar_set_show_start_title_buttons");
+    }
+    if (real_fn) {
+        real_fn(bar, 0);
+    }
+}
+
+void adw_header_bar_set_show_end_title_buttons(void *bar, int setting) {
+    (void)setting;
+    static set_decorated_fn real_fn = NULL;
+    if (!real_fn) {
+        real_fn = (set_decorated_fn)dlsym(RTLD_NEXT, "adw_header_bar_set_show_end_title_buttons");
+    }
+    if (real_fn) {
+        real_fn(bar, 0);
+    }
+}
+
+void adw_header_bar_set_decoration_layout(void *bar, const char *layout) {
+    (void)layout;
+    static set_layout_fn real_fn = NULL;
+    if (!real_fn) {
+        real_fn = (set_layout_fn)dlsym(RTLD_NEXT, "adw_header_bar_set_decoration_layout");
+    }
+    if (real_fn) {
+        real_fn(bar, ":");
+    }
+}
+
+void libdecor_frame_set_visibility(void *frame, int visible) {
+    (void)visible;
+    static set_decorated_fn real_fn = NULL;
+    if (!real_fn) {
+        real_fn = (set_decorated_fn)dlsym(RTLD_NEXT, "libdecor_frame_set_visibility");
+    }
+    if (real_fn) {
+        real_fn(frame, 0);
     }
 }

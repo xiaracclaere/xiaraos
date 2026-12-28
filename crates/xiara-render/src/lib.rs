@@ -4,7 +4,9 @@ pub mod scene;
 pub mod scm;
 
 pub use llr::{render_cursor_sprite, FrameOutput, FrameStats, LlrRenderer};
-pub use scene::{ActionResult, ClientPlacement, ElementWidget, IconWidget, ResizeEdges, Scene};
+pub use scene::{
+    ActionResult, ClientPlacement, CursorKind, ElementWidget, IconWidget, ResizeEdges, Scene,
+};
 pub use scm::{DirtyGrid, Rect, RoundedRect, TILE_SIZE};
 
 #[cfg(test)]
@@ -133,6 +135,8 @@ menu id=ctx kind=right_click x=40 y=40 w=100 h=60 radius=0 color=#ffff00ff visib
             color_overrides: overrides,
             border_color: None,
             tint: None,
+            hovered: false,
+            pressed: false,
         });
         scene.dirty.mark_all_dirty();
 
@@ -244,6 +248,8 @@ window id=front title="Front" x=45 y=10 w=80 h=100 z=2 radius=0 color=#00ff00ff
             color_overrides: ThemeColors::dark_gray(),
             border_color: Some(Color::rgb(57, 1, 168)),
             tint: None,
+            hovered: false,
+            pressed: false,
         });
         scene.dirty.mark_all_dirty();
 
@@ -429,21 +435,35 @@ window id=w1 title="Resize Me" x=100 y=80 w=500 h=300 z=1 radius=8 resizable=tru
         let src = format!(
             r#"
 desktop color=#1c1c1e
+sizes box_w=160 box_h=60
 window id=w1 title="Grip Test" x=20 y=20 w=500 h=300 z=1 radius=8
-  element "Box" id=box1 src="{}" x=20 y=50 w=160 h=60 action=should_not_fire
+  element "Input" id=box1 src="{}" x=20 y=50 w=box_w h=box_h editable=true action=should_not_fire
+  element "Card" id=card1 src="{}" x=20 y=130 w=box_w h=box_h action=card_click
 "#,
+            path.display(),
             path.display()
         );
         let doc = parse_str(&src).unwrap();
         let mut scene = Scene::from_document(&doc, 600, 400);
 
-        // Grab bottom-right grip of box1 (abs rect: x=40..200, y=70..130).
+        // Grab bottom-right grip of editable box1 (abs rect: x=40..200, y=70..130).
         scene.move_mouse(196, 126);
+        assert_eq!(scene.mouse.kind, CursorKind::Diagonal);
         assert_eq!(scene.left_click(), ActionResult::None);
         scene.move_mouse(276, 166);
         scene.mouse_up();
         let box1 = &scene.windows.windows[0].elements[0];
         assert_eq!((box1.rect.w, box1.rect.h), (240, 100));
+
+        // Non-editable card1 uses size variables for initial w/h but must NOT drag-resize.
+        let card1_init = scene.windows.windows[0].elements[1].rect;
+        assert_eq!((card1_init.w, card1_init.h), (160, 60));
+        scene.move_mouse(card1_init.right() + 16, card1_init.bottom() + 16);
+        let _ = scene.left_click();
+        scene.move_mouse(card1_init.right() + 60, card1_init.bottom() + 60);
+        scene.mouse_up();
+        let card1_after = scene.windows.windows[0].elements[1].rect;
+        assert_eq!((card1_after.w, card1_after.h), (160, 60));
 
         let _ = std::fs::remove_file(path);
     }
@@ -580,19 +600,23 @@ menu id=power kind=power x=100 y=100 w=180 visible=false
         assert!(!scene.menu.right_click_menu.as_ref().unwrap().visible);
         assert!(!scene.menu.power_menu.as_ref().unwrap().visible);
 
-        // Opening Power menu closes Apps menu.
+        // Opening Power menu while Apps menu is open keeps Apps menu open beside it.
         scene.execute_action("toggle_power_menu");
         assert!(scene.menu.power_menu.as_ref().unwrap().visible);
-        assert!(!scene.menu.apps_menu.as_ref().unwrap().visible);
+        assert!(scene.menu.apps_menu.as_ref().unwrap().visible);
+        let am = scene.menu.apps_menu.as_ref().unwrap();
+        let pm = scene.menu.power_menu.as_ref().unwrap();
+        assert!(pm.rect.x >= am.rect.right());
 
         // Power actions return dedicated ActionResults.
         assert_eq!(scene.execute_action("power_off"), ActionResult::PowerOff);
         assert_eq!(scene.execute_action("restart"), ActionResult::Restart);
 
-        // Outside click auto-closes Power menu.
+        // Outside click auto-closes both Power and Apps menus.
         scene.move_mouse(550, 200);
         scene.left_click();
         assert!(!scene.menu.power_menu.as_ref().unwrap().visible);
+        assert!(!scene.menu.apps_menu.as_ref().unwrap().visible);
     }
 
     #[test]
@@ -602,14 +626,14 @@ menu id=power kind=power x=100 y=100 w=180 visible=false
         let mut scene = Scene::from_document(&doc, 1280, 720);
 
         for (idx, expected) in [
-            (3, "firefox"),
-            (4, "thunar"),
-            (5, "geany"),
-            (6, "terminal"),
-            (7, "htop"),
-            (8, "calculator"),
-            (9, "ristretto"),
-            (10, "paint"),
+            (4, "firefox"),
+            (5, "thunar"),
+            (6, "geany"),
+            (7, "terminal"),
+            (8, "htop"),
+            (9, "calculator"),
+            (10, "ristretto"),
+            (11, "paint"),
         ] {
             // Open Apps menu by clicking the "Apps" button on app_bar (x=12..86, y=684..712).
             scene.move_mouse(40, 698);
@@ -624,5 +648,598 @@ menu id=power kind=power x=100 y=100 w=180 visible=false
             );
             assert!(!scene.menu.apps_menu.as_ref().unwrap().visible);
         }
+        // All built-in Apps menu items should carry an icon name.
+        let apps = scene.menu.apps_menu.as_ref().unwrap();
+        assert!(apps.items.iter().all(|it| it.icon.is_some()));
+        let power = scene.menu.power_menu.as_ref().unwrap();
+        assert!(power.items.iter().all(|it| it.icon.is_some()));
+    }
+
+    #[test]
+    fn apps_menu_renders_icons_and_syncs_discovered_apps() {
+        let ui_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../ui");
+        let doc = xiara_lang::load_directory(&ui_dir).expect("load real ui/ dir");
+        let mut scene = Scene::from_document(&doc, 1280, 720);
+
+        scene.sync_discovered_apps(&[(
+            "Code - OSS".to_string(),
+            "launch_desktop:code-oss".to_string(),
+            "code".to_string(),
+        )]);
+
+        let apps = scene.menu.apps_menu.as_ref().unwrap();
+        assert_eq!(apps.items.last().unwrap().action, "toggle_power_menu");
+        let code_idx = apps
+            .items
+            .iter()
+            .position(|it| it.action == "launch_desktop:code-oss")
+            .expect("Code - OSS injected before Power Options");
+        assert_eq!(code_idx + 1, apps.items.len() - 1);
+        assert_eq!(apps.items[code_idx].icon.as_deref(), Some("code"));
+        assert!(apps.rect.bottom() <= 720);
+        let menu_bg = apps.color;
+        let ir = apps.item_rect(code_idx);
+        assert_eq!(
+            scene.execute_action("launch_desktop:code-oss"),
+            ActionResult::LaunchApp("desktop:code-oss".to_string())
+        );
+
+        // Render with Apps menu open and verify icon pixels differ from menu background.
+        scene.menu.apps_menu.as_mut().unwrap().visible = true;
+        scene.dirty.mark_all_dirty();
+        let mut renderer = LlrRenderer::new(1280, 720);
+        let _ = renderer.render_frame(&mut scene);
+
+        let mut icon_diff_pixels = 0usize;
+        let mut distinct_colors = std::collections::HashSet::new();
+        for py in (ir.y + 6)..(ir.y + 22) {
+            for px in (ir.x + 8)..(ir.x + 24) {
+                let off = ((py as usize) * 1280 + (px as usize)) * 4;
+                let r = renderer.pixels[off];
+                let g = renderer.pixels[off + 1];
+                let b = renderer.pixels[off + 2];
+                if r != menu_bg.r || g != menu_bg.g || b != menu_bg.b {
+                    icon_diff_pixels += 1;
+                    distinct_colors.insert((r, g, b));
+                }
+            }
+        }
+        assert!(
+            icon_diff_pixels > 40,
+            "expected crisp 16x16 icon pixels inside Code - OSS menu item, got {icon_diff_pixels}"
+        );
+        assert!(
+            distinct_colors.len() >= 2,
+            "expected multi-color foreground details in Code - OSS icon (LLR front-to-back), got {distinct_colors:?}"
+        );
+
+        // Regression check: key app icons must each render >= 2 distinct non-background colors.
+        for icon_name in ["firefox", "terminal", "htop", "calculator", "ristretto"] {
+            let idx = scene
+                .menu
+                .apps_menu
+                .as_ref()
+                .unwrap()
+                .items
+                .iter()
+                .position(|it| it.icon.as_deref() == Some(icon_name))
+                .expect("icon present in Apps menu");
+            let r_item = scene.menu.apps_menu.as_ref().unwrap().item_rect(idx);
+            let mut cols = std::collections::HashSet::new();
+            for py in (r_item.y + 6)..(r_item.y + 22) {
+                for px in (r_item.x + 8)..(r_item.x + 24) {
+                    let off = ((py as usize) * 1280 + (px as usize)) * 4;
+                    let rgb = (
+                        renderer.pixels[off],
+                        renderer.pixels[off + 1],
+                        renderer.pixels[off + 2],
+                    );
+                    if rgb != (menu_bg.r, menu_bg.g, menu_bg.b) {
+                        cols.insert(rgb);
+                    }
+                }
+            }
+            assert!(
+                cols.len() >= 2,
+                "expected multi-color foreground details for '{icon_name}' icon, got {cols:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn windows_have_15px_radius_and_top_left_app_icons() {
+        let ui_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../ui");
+        let doc = xiara_lang::load_directory(&ui_dir).expect("load real ui/ dir");
+        let mut scene = Scene::from_document(&doc, 1280, 720);
+
+        for w in &scene.windows.windows {
+            assert_eq!(w.radius, 15, "window '{}' should have 15px border radius", w.id);
+            assert!(w.icon.is_some(), "window '{}' should have a top-left app icon", w.id);
+        }
+
+        // External Wayland client windows should also get 15px radius + inferred app icon.
+        scene.add_client_window(42, "Code - OSS".to_string(), 960, 580);
+        let cw = scene
+            .windows
+            .windows
+            .iter()
+            .find(|w| w.client_id == Some(42))
+            .expect("client window added");
+        assert_eq!(cw.radius, 15);
+        assert_eq!(cw.icon.as_deref(), Some("code"));
+
+        let wx = cw.rect.x;
+        let wy = cw.rect.y;
+        let tb = cw.title_color;
+        scene.dirty.mark_all_dirty();
+        let mut renderer = LlrRenderer::new(1280, 720);
+        let _ = renderer.render_frame(&mut scene);
+
+        let mut cols = std::collections::HashSet::new();
+        for py in (wy + 9)..(wy + 25) {
+            for px in (wx + 11)..(wx + 27) {
+                let off = ((py as usize) * 1280 + (px as usize)) * 4;
+                let rgb = (
+                    renderer.pixels[off],
+                    renderer.pixels[off + 1],
+                    renderer.pixels[off + 2],
+                );
+                if rgb != (tb.r, tb.g, tb.b) {
+                    cols.insert(rgb);
+                }
+            }
+        }
+        assert!(
+            cols.len() >= 2,
+            "expected smooth multi-color app icon at top-left of window titlebar, got {cols:?}"
+        );
+    }
+
+    #[test]
+    fn cursors_switch_automatically_and_render_all_shapes() {
+        let ui_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../ui");
+        let doc = xiara_lang::load_directory(&ui_dir).expect("load real ui/ dir");
+        let mut scene = Scene::from_document(&doc, 1280, 720);
+
+        // 1. Desktop background -> Default
+        scene.move_mouse(1250, 10);
+        assert_eq!(scene.mouse.kind, CursorKind::Default);
+
+        // 2. Editable input box inside gallery window -> TextSelect, grip -> Diagonal
+        scene.execute_action("open_window:gallery");
+        let gallery = scene
+            .windows
+            .windows
+            .iter()
+            .find(|w| w.id == "gallery")
+            .unwrap()
+            .clone();
+        let input = gallery
+            .elements
+            .iter()
+            .find(|e| e.id == "gallery_input")
+            .unwrap()
+            .clone();
+        scene.move_mouse(gallery.rect.x + input.rect.x + 20, gallery.rect.y + input.rect.y + 18);
+        assert_eq!(scene.mouse.kind, CursorKind::TextSelect);
+        scene.move_mouse(
+            gallery.rect.x + input.rect.right() - 4,
+            gallery.rect.y + input.rect.bottom() - 4,
+        );
+        assert_eq!(scene.mouse.kind, CursorKind::Diagonal);
+
+        // 3. Window edges -> Horizontal, Vertical, Diagonal, Diagonal2
+        scene.move_mouse(gallery.rect.x + 2, gallery.rect.y + 120);
+        assert_eq!(scene.mouse.kind, CursorKind::Horizontal);
+        scene.move_mouse(gallery.rect.x + 120, gallery.rect.y + 2);
+        assert_eq!(scene.mouse.kind, CursorKind::Vertical);
+        scene.move_mouse(gallery.rect.x + 2, gallery.rect.y + 2);
+        assert_eq!(scene.mouse.kind, CursorKind::Diagonal);
+        scene.move_mouse(gallery.rect.right() - 2, gallery.rect.y + 2);
+        assert_eq!(scene.mouse.kind, CursorKind::Diagonal2);
+
+        // 4. Button on app bar -> Click
+        scene.move_mouse(40, 698);
+        assert_eq!(scene.mouse.kind, CursorKind::Click);
+
+        // 5. All 9 cursor names parse and render non-empty anti-aliased sprites
+        for name in [
+            "Default",
+            "Text_Select",
+            "Click",
+            "Diagonal",
+            "Diagonal_2",
+            "Horizontal",
+            "Vertical",
+            "Loading",
+            "Loading_Bg",
+        ] {
+            let kind = CursorKind::from_name(name).expect("cursor name must parse");
+            scene.mouse.kind = kind;
+            let (_cx, _cy, _w, _h, px) = render_cursor_sprite(&scene);
+            let opaque_count = px.chunks_exact(4).filter(|c| c[3] > 20).count();
+            assert!(
+                opaque_count > 15,
+                "cursor '{name}' rendered too few visible pixels ({opaque_count})"
+            );
+        }
+    }
+
+    #[test]
+    fn display_menu_and_resolution_switching_clamp_windows() {
+        let ui_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../ui");
+        let doc = xiara_lang::load_directory(&ui_dir).expect("load real ui/ dir");
+        let mut scene = Scene::from_document(&doc, 1280, 720);
+
+        assert_eq!(scene.execute_action("toggle_display_menu"), ActionResult::None);
+        assert!(scene.menu.display_menu.as_ref().unwrap().visible);
+
+        for (action, expected) in [
+            ("set_resolution:auto", (0, 0)),
+            ("set_resolution:1920x1080", (1920, 1080)),
+            ("set_resolution:1600x900", (1600, 900)),
+            ("set_resolution:1280x720", (1280, 720)),
+            ("set_resolution:1440x900", (1440, 900)),
+            ("set_resolution:1280x800", (1280, 800)),
+            ("set_resolution:1600x1200", (1600, 1200)),
+            ("set_resolution:1280x960", (1280, 960)),
+            ("set_resolution:1024x768", (1024, 768)),
+            ("set_resolution:800x600", (800, 600)),
+        ] {
+            assert_eq!(
+                scene.execute_action(action),
+                ActionResult::SetResolution(expected.0, expected.1)
+            );
+        }
+
+        // Shrinking to 800x600 clamps windows inside usable screen bounds and re-anchors bar.
+        scene.resize(800, 600);
+        let ab = scene.bar.app_bar.as_ref().unwrap();
+        assert_eq!(ab.rect.w, 800);
+        assert_eq!(ab.rect.bottom(), 600);
+        for w in &scene.windows.windows {
+            assert!(w.rect.x >= 0 && w.rect.y >= 0);
+            assert!(w.rect.right() <= 800, "window '{}' right edge exceeded 800", w.id);
+            assert!(w.rect.bottom() <= 600, "window '{}' bottom edge exceeded 600", w.id);
+        }
+
+        // Growing to 1920x1080 re-anchors bar and display menu cleanly.
+        scene.resize(1920, 1080);
+        let ab = scene.bar.app_bar.as_ref().unwrap();
+        assert_eq!(ab.rect.w, 1920);
+        assert_eq!(ab.rect.bottom(), 1080);
+        let dm = scene.menu.display_menu.as_ref().unwrap();
+        assert!(dm.rect.bottom() <= 1080);
+    }
+
+    #[test]
+    fn settings_app_tabs_and_live_settings_work() {
+        let ui_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui");
+        let doc = xiara_lang::load_directory(&ui_dir).expect("load real ui/ dir");
+        let mut scene = Scene::from_document(&doc, 1280, 720);
+
+        let win = scene
+            .windows
+            .windows
+            .iter()
+            .find(|w| w.id == "settings")
+            .expect("settings window should exist");
+        assert_eq!(win.icon.as_deref(), Some("settings"));
+        assert_eq!(win.radius, 15);
+        assert_eq!(win.panels.len(), 6);
+        assert!(win.panels.iter().find(|p| p.id == "tab_appearance").unwrap().visible);
+        for hidden_id in ["tab_display", "tab_desktop", "tab_renderer", "tab_system"] {
+            assert!(
+                !win.panels.iter().find(|p| p.id == hidden_id).unwrap().visible,
+                "{hidden_id} should start hidden"
+            );
+        }
+
+        // Bring settings window to front and switch to Display tab.
+        scene.execute_action("open_window:settings");
+        scene.execute_action("select_tab:settings:page:tab_display");
+        let win = scene.windows.windows.iter().find(|w| w.id == "settings").unwrap();
+        assert!(!win.panels.iter().find(|p| p.id == "tab_appearance").unwrap().visible);
+        assert!(win.panels.iter().find(|p| p.id == "tab_display").unwrap().visible);
+
+        // Hidden tab buttons must NOT fire; visible tab buttons DO fire.
+        // Click at Appearance's "Toggle" button coordinate (x=204+316+24, y=46+76+14), empty on Display tab.
+        let (wx, wy) = (win.rect.x, win.rect.y);
+        scene.move_mouse(wx + 204 + 340, wy + 46 + 90);
+        let res_hidden = scene.left_click();
+        assert_eq!(res_hidden, ActionResult::None);
+        assert_eq!(scene.active_theme, "dark");
+        scene.mouse_up();
+
+        // Click Display tab's "1920x1080" button (x=204+20+10, y=46+156+10).
+        scene.move_mouse(wx + 204 + 30, wy + 46 + 166);
+        let res_vis = scene.left_click();
+        assert_eq!(res_vis, ActionResult::SetResolution(1920, 1080));
+        scene.mouse_up();
+
+        // Live settings actions and persistence across theme reload.
+        scene.execute_action("set_accent:#0284c7");
+        scene.execute_action("set_wallpaper:indigo");
+        scene.execute_action("toggle_wallpaper_grid");
+        scene.execute_action("set_shader:2");
+        scene.execute_action("set_scm_debug:on");
+        scene.execute_action("set_cursor_size:26");
+        scene.execute_action("set_bar_position:top");
+        scene.execute_action("set_theme_light");
+
+        assert_eq!(scene.active_theme, "light");
+        assert_eq!(scene.theme.accent, xiara_lang::Color::rgb(0x02, 0x84, 0xc7));
+        assert_eq!(
+            scene.desktop.gradient,
+            vec![
+                xiara_lang::Color::rgb(0x1e, 0x1b, 0x4b),
+                xiara_lang::Color::rgb(0x31, 0x2e, 0x81),
+            ]
+        );
+        assert!(scene.desktop.pattern_grid);
+        assert_eq!(scene.shader_mode, 2);
+        assert!(scene.scm_debug);
+        assert_eq!(scene.mouse.size, 26);
+        assert_eq!(scene.bar.app_bar.as_ref().unwrap().rect.y, 0);
+        assert!(scene.bar.app_bar.as_ref().unwrap().position_top);
+
+        // Selected tab visibility also persisted across theme reload.
+        let win = scene.windows.windows.iter().find(|w| w.id == "settings").unwrap();
+        assert!(win.panels.iter().find(|p| p.id == "tab_display").unwrap().visible);
+        assert!(!win.panels.iter().find(|p| p.id == "tab_appearance").unwrap().visible);
+
+        // Render cleanly with LlrRenderer.
+        let mut renderer = LlrRenderer::new(1280, 720);
+        let frame = renderer.render_frame(&mut scene);
+        assert!(frame.stats.dirty_tiles > 0);
+    }
+
+    #[test]
+    fn notifications_and_popups_recenter_on_resolution_change() {
+        let ui_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui");
+        let doc = xiara_lang::load_directory(&ui_dir).expect("load real ui/ dir");
+        let mut scene = Scene::from_document(&doc, 1280, 720);
+
+        for (w, h) in [(1280, 720), (1920, 1080), (800, 600)] {
+            scene.resize(w, h);
+            let bar_h = scene.bar.app_bar.as_ref().unwrap().rect.h;
+            let usable_h = (h as i32 - bar_h).max(160);
+
+            let notif = &scene.menu.notifications[0];
+            assert_eq!(notif.rect.x, (w as i32 - notif.rect.w) / 2);
+
+            let popup = &scene.menu.popups[0];
+            assert_eq!(popup.rect.x, (w as i32 - popup.rect.w) / 2);
+            assert_eq!(popup.rect.y, (usable_h - popup.rect.h) / 2);
+        }
+
+        // Top-bar mode at 1920x1080 keeps overlays centered and below bar_h.
+        scene.resize(1920, 1080);
+        scene.execute_action("set_bar_position:top");
+        let bar_h = scene.bar.app_bar.as_ref().unwrap().rect.h;
+        let notif = &scene.menu.notifications[0];
+        let popup = &scene.menu.popups[0];
+        assert_eq!(notif.rect.x, (1920 - notif.rect.w) / 2);
+        assert!(notif.rect.y >= bar_h);
+        assert_eq!(popup.rect.x, (1920 - popup.rect.w) / 2);
+        assert!(popup.rect.y >= bar_h);
+
+        // Switching back to bottom bar and toggling floating bar shifts notification below it.
+        scene.execute_action("set_bar_position:bottom");
+        scene.execute_action("toggle_floating");
+        let fb = scene.bar.floating_bar.as_ref().unwrap();
+        let notif = &scene.menu.notifications[0];
+        assert!(fb.visible);
+        assert!(notif.rect.y >= fb.rect.bottom() + 12);
+    }
+
+    #[test]
+    fn accent_hover_app_bar_icons_and_inline_power_menu() {
+        let ui_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui");
+        let doc = xiara_lang::load_directory(&ui_dir).expect("load real ui/ dir");
+        let mut scene = Scene::from_document(&doc, 1280, 720);
+
+        // Accent hover follows accent override instead of hardcoded violet #6366f1.
+        scene.execute_action("set_accent:#059669");
+        let expected_hover =
+            xiara_lang::ThemeColors::lighten(xiara_lang::Color::rgb(0x05, 0x96, 0x69), 0.18);
+        let apps_btn = scene
+            .bar
+            .app_bar
+            .as_ref()
+            .unwrap()
+            .buttons
+            .iter()
+            .find(|b| b.action == "toggle_apps_menu")
+            .unwrap();
+        assert_eq!(apps_btn.hover_color, expected_hover);
+
+        // Duplicate settings buttons removed from app_bar; all 12 built-in apps have icon buttons.
+        let ab = scene.bar.app_bar.as_ref().unwrap();
+        for removed in [
+            "Float Bar",
+            "Notify",
+            "Popup",
+            "Theme",
+            "Shader",
+            "SCM Debug",
+            "Power",
+            "Display",
+        ] {
+            assert!(
+                !ab.buttons.iter().any(|b| b.label == removed),
+                "button '{removed}' should be removed from app_bar"
+            );
+        }
+        assert_eq!(ab.buttons.len(), 13); // Apps + 12 icon buttons
+        assert!(ab.buttons.iter().skip(1).all(|b| b.icon.is_some()));
+
+        // Syncing discovered .desktop app appends its icon button to app_bar.
+        scene.sync_discovered_apps(&[(
+            "Code - OSS".to_string(),
+            "launch_desktop:code-oss".to_string(),
+            "code".to_string(),
+        )]);
+        assert!(scene
+            .bar
+            .app_bar
+            .as_ref()
+            .unwrap()
+            .buttons
+            .iter()
+            .any(|b| b.action == "launch_desktop:code-oss" && b.icon.as_deref() == Some("code")));
+
+        // Hovering "Power Options..." must NOT open Power menu; clicking toggles it open/closed while keeping Apps menu open.
+        scene.execute_action("toggle_apps_menu");
+        let power_idx = scene
+            .menu
+            .apps_menu
+            .as_ref()
+            .unwrap()
+            .items
+            .iter()
+            .position(|it| it.action == "toggle_power_menu")
+            .unwrap();
+        let power_row = scene.menu.apps_menu.as_ref().unwrap().item_rect(power_idx);
+        scene.move_mouse(power_row.x + 20, power_row.y + 10);
+        assert!(!scene.menu.power_menu.as_ref().unwrap().visible);
+
+        // 1st click opens Power menu beside Apps menu.
+        assert_eq!(scene.left_click(), ActionResult::None);
+        scene.mouse_up();
+        assert!(scene.menu.apps_menu.as_ref().unwrap().visible);
+        assert!(scene.menu.power_menu.as_ref().unwrap().visible);
+
+        // 2nd click hides Power menu while keeping Apps menu open.
+        assert_eq!(scene.left_click(), ActionResult::None);
+        scene.mouse_up();
+        assert!(scene.menu.apps_menu.as_ref().unwrap().visible);
+        assert!(!scene.menu.power_menu.as_ref().unwrap().visible);
+
+        // 3rd click opens it again, then clicking "Shut Down" returns PowerOff and closes both menus.
+        assert_eq!(scene.left_click(), ActionResult::None);
+        scene.mouse_up();
+        assert!(scene.menu.power_menu.as_ref().unwrap().visible);
+
+        // Clicking "Shut Down" inside inline Power menu returns PowerOff and closes both menus.
+        let shut_idx = scene
+            .menu
+            .power_menu
+            .as_ref()
+            .unwrap()
+            .items
+            .iter()
+            .position(|it| it.action == "power_off")
+            .unwrap();
+        let shut_row = scene.menu.power_menu.as_ref().unwrap().item_rect(shut_idx);
+        scene.move_mouse(shut_row.x + 20, shut_row.y + 10);
+        assert_eq!(scene.left_click(), ActionResult::PowerOff);
+        assert!(!scene.menu.apps_menu.as_ref().unwrap().visible);
+        assert!(!scene.menu.power_menu.as_ref().unwrap().visible);
+    }
+
+    #[test]
+    fn no_startup_windows_app_bar_tooltips_and_renewed_menu_buttons() {
+        let ui_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui");
+        let doc = xiara_lang::load_directory(&ui_dir).expect("load real ui/ dir");
+        let mut scene = Scene::from_document(&doc, 1280, 720);
+
+        // 1. No apps open on startup.
+        for w in &scene.windows.windows {
+            assert!(!w.is_visible(), "window '{}' should not open on startup", w.id);
+        }
+
+        // 2. Hovering app icon buttons in App Bar shows their name tooltip.
+        let settings_btn = scene
+            .bar
+            .app_bar
+            .as_ref()
+            .unwrap()
+            .buttons
+            .iter()
+            .find(|b| b.action == "open_window:settings")
+            .unwrap()
+            .clone();
+        let ab_rect = scene.bar.app_bar.as_ref().unwrap().rect;
+        scene.move_mouse(
+            ab_rect.x + settings_btn.rect.x + 17,
+            ab_rect.y + settings_btn.rect.y + 15,
+        );
+        let (text, tr) = scene.bar_tooltip.clone().expect("tooltip should appear");
+        assert_eq!(text, "Settings");
+        assert!(tr.bottom() <= ab_rect.y);
+
+        // Moving away clears tooltip.
+        scene.move_mouse(600, 300);
+        assert!(scene.bar_tooltip.is_none());
+
+        // Discovered .desktop apps also get tooltips.
+        scene.sync_discovered_apps(&[(
+            "Code - OSS".to_string(),
+            "launch_desktop:code-oss".to_string(),
+            "code".to_string(),
+        )]);
+        let code_btn = scene
+            .bar
+            .app_bar
+            .as_ref()
+            .unwrap()
+            .buttons
+            .iter()
+            .find(|b| b.action == "launch_desktop:code-oss")
+            .unwrap()
+            .clone();
+        let ab = scene.bar.app_bar.as_ref().unwrap();
+        scene.move_mouse(ab.rect.x + code_btn.rect.x + 17, ab.rect.y + code_btn.rect.y + 15);
+        assert_eq!(scene.bar_tooltip.as_ref().map(|t| t.0.as_str()), Some("Code - OSS"));
+
+        // Top bar mode places tooltip below the bar.
+        scene.execute_action("set_bar_position:top");
+        let ab_rect = scene.bar.app_bar.as_ref().unwrap().rect;
+        scene.move_mouse(
+            ab_rect.x + settings_btn.rect.x + 17,
+            ab_rect.y + settings_btn.rect.y + 15,
+        );
+        let (_, tr_top) = scene.bar_tooltip.clone().expect("top tooltip should appear");
+        assert!(tr_top.y >= ab_rect.bottom());
+        scene.execute_action("set_bar_position:bottom");
+
+        // 3. Renewed old menus: icons, distinct hover color, pressed feedback, notification click consumption.
+        assert!(scene.menu.right_click_menu.as_ref().unwrap().items.iter().all(|it| it.icon.is_some()));
+        assert!(scene.menu.window_menus[0].items.iter().all(|it| it.icon.is_some()));
+
+        scene.execute_action("toggle_popup");
+        let pop_rect = scene.menu.popups[0].rect;
+        let got_it = scene.menu.popups[0].buttons[0].clone();
+        assert_ne!(got_it.hover_color, got_it.color);
+        scene.move_mouse(pop_rect.x + got_it.rect.x + 10, pop_rect.y + got_it.rect.y + 10);
+        assert!(scene.menu.popups[0].buttons[0].hovered);
+        scene.left_click();
+        assert!(!scene.menu.popups[0].visible);
+        scene.mouse_up();
+        assert!(!scene.menu.popups[0].buttons[0].pressed);
+
+        scene.execute_action("toggle_notification");
+        let nr = scene.menu.notifications[0].rect;
+        // Clicking notification body consumes the click and keeps it open.
+        scene.move_mouse(nr.x + 20, nr.y + 20);
+        assert_eq!(scene.left_click(), ActionResult::None);
+        assert!(scene.menu.notifications[0].visible);
+        scene.mouse_up();
+        // Clicking Dismiss closes it.
+        let dismiss = scene.menu.notifications[0].buttons[0].clone();
+        scene.move_mouse(nr.x + dismiss.rect.x + 10, nr.y + dismiss.rect.y + 10);
+        assert!(scene.menu.notifications[0].buttons[0].hovered);
+        scene.left_click();
+        assert!(!scene.menu.notifications[0].visible);
+        scene.mouse_up();
+
+        // 4. Clickable .xiarauielement buttons inside windows get hover state.
+        scene.execute_action("open_window:welcome");
+        let welcome = scene.windows.windows.iter().find(|w| w.id == "welcome").unwrap().clone();
+        let el = welcome.elements[0].clone();
+        scene.move_mouse(welcome.rect.x + el.rect.x + 10, welcome.rect.y + el.rect.y + 10);
+        let welcome = scene.windows.windows.iter().find(|w| w.id == "welcome").unwrap();
+        assert!(welcome.elements[0].hovered);
     }
 }

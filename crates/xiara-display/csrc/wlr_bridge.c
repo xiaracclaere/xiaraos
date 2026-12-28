@@ -6,11 +6,13 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/input.h>
+#include <linux/netlink.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -18,7 +20,10 @@
 #include <pixman.h>
 #include <wayland-server-core.h>
 #include <wlr/backend.h>
+#include <wlr/backend/drm.h>
 #include <wlr/backend/wayland.h>
+#include <xf86drm.h>
+#include <xf86drmMode.h>
 #include <wlr/render/allocator.h>
 #include <wlr/render/pass.h>
 #include <wlr/render/wlr_renderer.h>
@@ -84,6 +89,10 @@ struct xiara_server {
     xiara_client_cb_t on_client;
 
     bool has_committed_once;
+    bool auto_resolution;
+    int uevent_fd;
+    struct wl_event_source *uevent_source;
+    struct wl_event_source *auto_res_timer;
 };
 
 struct xiara_output {
@@ -178,11 +187,231 @@ static int output_idle_timer_cb(void *data) {
     return 0;
 }
 
+static void fill_standard_drm_mode(drmModeModeInfo *m, int32_t w, int32_t h, int32_t hz) {
+    memset(m, 0, sizeof(*m));
+    int32_t hfp = (w >= 1920) ? 88 : (w >= 1280 ? 48 : 40);
+    int32_t hsync = (w >= 1920) ? 44 : 96;
+    int32_t hbp = (w >= 1920) ? 148 : 80;
+    int32_t vfp = 4;
+    int32_t vsync = 5;
+    int32_t vbp = (h >= 1080) ? 36 : 20;
+
+    m->hdisplay = (uint16_t)w;
+    m->hsync_start = (uint16_t)(w + hfp);
+    m->hsync_end = (uint16_t)(w + hfp + hsync);
+    m->htotal = (uint16_t)(w + hfp + hsync + hbp);
+    m->vdisplay = (uint16_t)h;
+    m->vsync_start = (uint16_t)(h + vfp);
+    m->vsync_end = (uint16_t)(h + vfp + vsync);
+    m->vtotal = (uint16_t)(h + vfp + vsync + vbp);
+    m->vrefresh = (uint32_t)hz;
+    m->clock = (uint32_t)(((int64_t)m->htotal * (int64_t)m->vtotal * hz) / 1000);
+    m->flags = DRM_MODE_FLAG_NHSYNC | DRM_MODE_FLAG_PVSYNC;
+    m->type = DRM_MODE_TYPE_USERDEF;
+    snprintf(m->name, DRM_DISPLAY_MODE_LEN, "%dx%d", w, h);
+}
+
+static bool apply_output_resolution(struct xiara_server *server, int32_t req_w, int32_t req_h) {
+    bool is_auto = (req_w <= 0 || req_h <= 0);
+    server->auto_resolution = is_auto;
+    bool any_changed = false;
+
+    struct xiara_output *output;
+    wl_list_for_each(output, &server->outputs, link) {
+        struct wlr_output *wlr_output = output->wlr_output;
+        struct wlr_output_state state;
+        wlr_output_state_init(&state);
+        wlr_output_state_set_enabled(&state, true);
+        bool set = false;
+        int32_t target_w = req_w;
+        int32_t target_h = req_h;
+
+        if (is_auto) {
+            bool drm_probed = false;
+            drmModeModeInfo pref_copy;
+            memset(&pref_copy, 0, sizeof(pref_copy));
+
+            if (wlr_output_is_drm(wlr_output)) {
+                int fd = wlr_backend_get_drm_fd(wlr_output->backend); /* master fd, owned by wlroots: DO NOT close */
+                bool close_fd = false;
+                if (fd < 0) {
+                    fd = wlr_drm_backend_get_non_master_fd(wlr_output->backend);
+                    close_fd = (fd >= 0);
+                }
+                if (fd >= 0) {
+                    uint32_t conn_id = wlr_drm_connector_get_id(wlr_output);
+                    drmModeConnector *conn = drmModeGetConnector(fd, conn_id);
+                    if (conn != NULL && conn->count_modes > 0) {
+                        drmModeModeInfo *pref = &conn->modes[0];
+                        for (int i = 0; i < conn->count_modes; i++) {
+                            if ((conn->modes[i].type & DRM_MODE_TYPE_PREFERRED) != 0) {
+                                pref = &conn->modes[i];
+                                break;
+                            }
+                        }
+                        pref_copy = *pref;
+                        target_w = pref_copy.hdisplay;
+                        target_h = pref_copy.vdisplay;
+                        drm_probed = (target_w > 0 && target_h > 0);
+                    }
+                    if (conn != NULL) {
+                        drmModeFreeConnector(conn);
+                    }
+                    if (close_fd) {
+                        close(fd);
+                    }
+                }
+            }
+
+            if (drm_probed) {
+                if (target_w == wlr_output->width && target_h == wlr_output->height) {
+                    wlr_output_state_finish(&state);
+                    continue;
+                }
+                printf("[xiara-display] auto: preferred mode now %dx%d (was %dx%d)\n",
+                    target_w, target_h, wlr_output->width, wlr_output->height);
+                fflush(stdout);
+                pref_copy.type = DRM_MODE_TYPE_USERDEF;
+                struct wlr_output_mode *chosen = wlr_drm_connector_add_mode(wlr_output, &pref_copy);
+                if (chosen == NULL) {
+                    struct wlr_output_mode *mode;
+                    wl_list_for_each(mode, &wlr_output->modes, link) {
+                        if (mode->width == target_w && mode->height == target_h) {
+                            if (chosen == NULL || mode->refresh > chosen->refresh) {
+                                chosen = mode;
+                            }
+                        }
+                    }
+                }
+                if (chosen == NULL) {
+                    drmModeModeInfo custom;
+                    fill_standard_drm_mode(&custom, target_w, target_h, 60);
+                    chosen = wlr_drm_connector_add_mode(wlr_output, &custom);
+                }
+                if (chosen != NULL) {
+                    wlr_output_state_set_mode(&state, chosen);
+                    set = true;
+                } else {
+                    wlr_output_state_set_custom_mode(&state, target_w, target_h, 0);
+                    set = true;
+                }
+            } else {
+                struct wlr_output_mode *pm = wlr_output_preferred_mode(wlr_output);
+                if (pm != NULL && (pm->width != wlr_output->width || pm->height != wlr_output->height)) {
+                    wlr_output_state_set_mode(&state, pm);
+                    target_w = pm->width;
+                    target_h = pm->height;
+                    set = true;
+                }
+            }
+        } else {
+            struct wlr_output_mode *best = NULL;
+            struct wlr_output_mode *mode;
+            wl_list_for_each(mode, &wlr_output->modes, link) {
+                if (mode->width == req_w && mode->height == req_h) {
+                    if (best == NULL || mode->refresh > best->refresh) {
+                        best = mode;
+                    }
+                }
+            }
+            if (best != NULL) {
+                wlr_output_state_set_mode(&state, best);
+                set = true;
+            } else if (wlr_output_is_drm(wlr_output)) {
+                drmModeModeInfo custom;
+                fill_standard_drm_mode(&custom, req_w, req_h, 60);
+                struct wlr_output_mode *added = wlr_drm_connector_add_mode(wlr_output, &custom);
+                if (added != NULL) {
+                    wlr_output_state_set_mode(&state, added);
+                    set = true;
+                } else {
+                    wlr_output_state_set_custom_mode(&state, req_w, req_h, 0);
+                    set = true;
+                }
+            } else {
+                wlr_output_state_set_custom_mode(&state, req_w, req_h, 0);
+                set = true;
+            }
+        }
+
+        if (set) {
+            if (wlr_output_commit_state(wlr_output, &state)) {
+                if (server->ui_tex != NULL) {
+                    wlr_texture_destroy(server->ui_tex);
+                    server->ui_tex = NULL;
+                }
+                server->has_committed_once = false;
+                wlr_output_schedule_frame(wlr_output);
+                any_changed = true;
+                printf("[xiara-display] resolution switched to %dx%d (auto=%d)\n",
+                    wlr_output->width, wlr_output->height, is_auto ? 1 : 0);
+                fflush(stdout);
+            } else {
+                fprintf(stderr, "[xiara-display] failed to commit resolution %dx%d (auto=%d)\n",
+                    target_w, target_h, is_auto ? 1 : 0);
+            }
+        }
+        wlr_output_state_finish(&state);
+    }
+    return any_changed;
+}
+
+static int uevent_readable_cb(int fd, uint32_t mask, void *data) {
+    (void)mask;
+    struct xiara_server *server = data;
+    char buf[4096];
+    bool is_drm_hotplug = false;
+    for (;;) {
+        ssize_t n = recv(fd, buf, sizeof(buf) - 1, 0);
+        if (n <= 0) {
+            break;
+        }
+        buf[n] = '\0';
+        for (ssize_t i = 0; i < n; ) {
+            const char *tok = buf + i;
+            if (strcmp(tok, "SUBSYSTEM=drm") == 0 || strcmp(tok, "HOTPLUG=1") == 0) {
+                is_drm_hotplug = true;
+            }
+            i += (ssize_t)strlen(tok) + 1;
+        }
+    }
+    if (is_drm_hotplug && server->auto_resolution) {
+        apply_output_resolution(server, 0, 0);
+        if (server->auto_res_timer != NULL) {
+            wl_event_source_timer_update(server->auto_res_timer, 100);
+        }
+    }
+    return 0;
+}
+
+static int auto_res_timer_cb(void *data) {
+    struct xiara_server *server = data;
+    if (server->auto_resolution) {
+        apply_output_resolution(server, 0, 0);
+    }
+    if (server->auto_res_timer != NULL) {
+        wl_event_source_timer_update(server->auto_res_timer, 350);
+    }
+    return 0;
+}
+
 static void output_request_state(struct wl_listener *listener, void *data) {
     struct xiara_output *output = wl_container_of(listener, output, request_state);
+    struct xiara_server *server = output->server;
     const struct wlr_output_event_request_state *event = data;
+    int32_t old_w = output->wlr_output->width;
+    int32_t old_h = output->wlr_output->height;
     if (!wlr_output_commit_state(output->wlr_output, event->state)) {
         fprintf(stderr, "[xiara-display] request_state commit failed\n");
+    } else if (output->wlr_output->width != old_w || output->wlr_output->height != old_h) {
+        if (server->ui_tex != NULL) {
+            wlr_texture_destroy(server->ui_tex);
+            server->ui_tex = NULL;
+        }
+        server->has_committed_once = false;
+        printf("[xiara-display] output resized to %dx%d\n",
+            output->wlr_output->width, output->wlr_output->height);
+        fflush(stdout);
     }
     wlr_output_schedule_frame(output->wlr_output);
 }
@@ -514,6 +743,7 @@ static void toplevel_commit(struct wl_listener *listener, void *data) {
                 WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE
             );
         }
+        wlr_xdg_toplevel_set_wm_capabilities(tl->toplevel, 0);
         wlr_xdg_toplevel_set_size(tl->toplevel, 960, 580);
         tl->last_w = 960;
         tl->last_h = 580;
@@ -729,6 +959,10 @@ static void dispatch_input_event(struct xiara_server *server, const xiara_input_
         if (ctl != NULL && ctl->toplevel != NULL) {
             wlr_xdg_toplevel_send_close(ctl->toplevel);
         }
+    }
+
+    if (res.req_res_change != 0) {
+        apply_output_resolution(server, res.req_width, res.req_height);
     }
 
     sync_client_focus(server, res.focused_client_id);
@@ -1248,6 +1482,8 @@ int32_t xiara_display_run(
     server.on_frame = on_frame;
     server.on_input = on_input;
     server.on_client = on_client;
+    server.auto_resolution = true;
+    server.uevent_fd = -1;
     wl_list_init(&server.outputs);
     wl_list_init(&server.evdev_devs);
     wl_list_init(&server.toplevels);
@@ -1289,7 +1525,7 @@ int32_t xiara_display_run(
     server.subcompositor = wlr_subcompositor_create(server.wl_display);
     wlr_data_device_manager_create(server.wl_display);
 
-    server.xdg_shell = wlr_xdg_shell_create(server.wl_display, 3);
+    server.xdg_shell = wlr_xdg_shell_create(server.wl_display, 5);
     server.new_xdg_toplevel.notify = server_new_xdg_toplevel;
     wl_signal_add(&server.xdg_shell->events.new_toplevel, &server.new_xdg_toplevel);
     server.new_xdg_popup.notify = server_new_xdg_popup;
@@ -1302,12 +1538,12 @@ int32_t xiara_display_run(
     server.seat = wlr_seat_create(server.wl_display, "seat0");
     wlr_seat_set_capabilities(server.seat, WL_SEAT_CAPABILITY_POINTER | WL_SEAT_CAPABILITY_KEYBOARD);
 
-    const char *socket = wl_display_add_socket_auto(server.wl_display);
-    if (socket != NULL) {
-        printf("[xiara-display] Wayland compositor socket: %s\n", socket);
+    const char *wl_socket = wl_display_add_socket_auto(server.wl_display);
+    if (wl_socket != NULL) {
+        printf("[xiara-display] Wayland compositor socket: %s\n", wl_socket);
         fflush(stdout);
         if (server.on_client != NULL) {
-            server.on_client(server.user_data, 3, 0, socket, 0, 0);
+            server.on_client(server.user_data, 3, 0, wl_socket, 0, 0);
         }
     } else {
         fprintf(stderr, "[xiara-display] warning: wl_display_add_socket_auto failed\n");
@@ -1339,8 +1575,45 @@ int32_t xiara_display_run(
         evdev_setup(&server, loop);
     }
 
+    int ufd = socket(PF_NETLINK, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, NETLINK_KOBJECT_UEVENT);
+    if (ufd >= 0) {
+        struct sockaddr_nl addr;
+        memset(&addr, 0, sizeof(addr));
+        addr.nl_family = AF_NETLINK;
+        addr.nl_groups = 1;
+        if (bind(ufd, (struct sockaddr *)&addr, sizeof(addr)) == 0) {
+            server.uevent_fd = ufd;
+            server.uevent_source = wl_event_loop_add_fd(
+                loop, ufd, WL_EVENT_READABLE, uevent_readable_cb, &server);
+            printf("[xiara-display] DRM hotplug uevent listener active\n");
+            fflush(stdout);
+        } else {
+            fprintf(stderr, "[xiara-display] warning: netlink uevent bind failed: %s\n", strerror(errno));
+            close(ufd);
+        }
+    }
+
+    server.auto_res_timer = wl_event_loop_add_timer(loop, auto_res_timer_cb, &server);
+    if (server.auto_res_timer != NULL) {
+        wl_event_source_timer_update(server.auto_res_timer, 350);
+        printf("[xiara-display] auto-resolution monitor active\n");
+        fflush(stdout);
+    }
+
     wl_display_run(server.wl_display);
 
+    if (server.auto_res_timer != NULL) {
+        wl_event_source_remove(server.auto_res_timer);
+        server.auto_res_timer = NULL;
+    }
+    if (server.uevent_source != NULL) {
+        wl_event_source_remove(server.uevent_source);
+        server.uevent_source = NULL;
+    }
+    if (server.uevent_fd >= 0) {
+        close(server.uevent_fd);
+        server.uevent_fd = -1;
+    }
     evdev_cleanup(&server);
     if (server.ui_tex != NULL) {
         wlr_texture_destroy(server.ui_tex);
