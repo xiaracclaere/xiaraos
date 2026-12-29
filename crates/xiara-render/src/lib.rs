@@ -5,7 +5,8 @@ pub mod scm;
 
 pub use llr::{render_cursor_sprite, FrameOutput, FrameStats, LlrRenderer};
 pub use scene::{
-    ActionResult, ClientPlacement, CursorKind, ElementWidget, IconWidget, ResizeEdges, Scene,
+    ActionResult, AppIndicator, ClientPlacement, CursorKind, ElementWidget, IconWidget,
+    ResizeEdges, Scene,
 };
 pub use scm::{DirtyGrid, Rect, RoundedRect, TILE_SIZE};
 
@@ -135,6 +136,7 @@ menu id=ctx kind=right_click x=40 y=40 w=100 h=60 radius=0 color=#ffff00ff visib
             color_overrides: overrides,
             border_color: None,
             tint: None,
+            alpha: 255,
             hovered: false,
             pressed: false,
         });
@@ -248,6 +250,7 @@ window id=front title="Front" x=45 y=10 w=80 h=100 z=2 radius=0 color=#00ff00ff
             color_overrides: ThemeColors::dark_gray(),
             border_color: Some(Color::rgb(57, 1, 168)),
             tint: None,
+            alpha: 255,
             hovered: false,
             pressed: false,
         });
@@ -1241,5 +1244,506 @@ menu id=power kind=power x=100 y=100 w=180 visible=false
         scene.move_mouse(welcome.rect.x + el.rect.x + 10, welcome.rect.y + el.rect.y + 10);
         let welcome = scene.windows.windows.iter().find(|w| w.id == "welcome").unwrap();
         assert!(welcome.elements[0].hovered);
+    }
+
+    #[test]
+    fn active_options_and_buttons_highlight_with_accent() {
+        let ui_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui");
+        let doc = xiara_lang::load_directory(&ui_dir).expect("load real ui/ dir");
+        let mut scene = Scene::from_document(&doc, 1280, 720);
+
+        let btn_active = |s: &Scene, action: &str| -> bool {
+            let win = s.windows.windows.iter().find(|w| w.id == "settings").unwrap();
+            win.panels
+                .iter()
+                .flat_map(|p| p.buttons.iter())
+                .find(|b| b.action == action)
+                .unwrap_or_else(|| panic!("button for action '{action}' not found"))
+                .active
+        };
+
+        // Initial defaults in Settings.
+        assert!(btn_active(&scene, "select_tab:settings:page:tab_appearance"));
+        assert!(!btn_active(&scene, "select_tab:settings:page:tab_display"));
+        assert!(btn_active(&scene, "set_theme_dark"));
+        assert!(!btn_active(&scene, "set_theme_light"));
+        assert!(btn_active(&scene, "set_accent:#5500ff"));
+        assert!(!btn_active(&scene, "set_accent:#0284c7"));
+        assert!(btn_active(&scene, "set_wallpaper:sunset"));
+        assert!(!btn_active(&scene, "set_wallpaper:indigo"));
+        assert_eq!(
+            scene.desktop.gradient,
+            vec![
+                xiara_lang::Color::rgb(0x45, 0x1a, 0x03),
+                xiara_lang::Color::rgb(0x9a, 0x34, 0x12),
+            ]
+        );
+        assert!(btn_active(&scene, "set_resolution:auto"));
+        assert!(btn_active(&scene, "set_bar_position:bottom"));
+        assert!(!btn_active(&scene, "set_bar_position:top"));
+        assert!(btn_active(&scene, "set_cursor_size:20"));
+        assert!(btn_active(&scene, "set_shader:0"));
+        assert!(btn_active(&scene, "set_scm_debug:off"));
+        assert!(!btn_active(&scene, "set_scm_debug:on"));
+        assert!(!btn_active(&scene, "toggle_floating"));
+
+        // Change settings and verify active flags update everywhere.
+        scene.execute_action("open_window:settings");
+        scene.execute_action("select_tab:settings:page:tab_display");
+        scene.execute_action("set_resolution:1920x1080");
+        scene.resize(1920, 1080);
+        scene.execute_action("set_theme_light");
+        scene.execute_action("set_accent:#0284c7");
+        scene.execute_action("set_wallpaper:indigo");
+        scene.execute_action("set_bar_position:top");
+        scene.execute_action("set_cursor_size:26");
+        scene.execute_action("set_shader:2");
+        scene.execute_action("set_scm_debug:on");
+        scene.execute_action("toggle_floating");
+
+        assert!(btn_active(&scene, "select_tab:settings:page:tab_display"));
+        assert!(!btn_active(&scene, "select_tab:settings:page:tab_appearance"));
+        assert!(!btn_active(&scene, "set_resolution:auto"));
+        assert!(btn_active(&scene, "set_resolution:1920x1080"));
+        assert!(btn_active(&scene, "set_theme_light"));
+        assert!(!btn_active(&scene, "set_theme_dark"));
+        assert!(btn_active(&scene, "set_accent:#0284c7"));
+        assert!(btn_active(&scene, "set_wallpaper:indigo"));
+        assert!(btn_active(&scene, "set_bar_position:top"));
+        assert!(btn_active(&scene, "set_cursor_size:26"));
+        assert!(btn_active(&scene, "set_shader:2"));
+        assert!(btn_active(&scene, "set_scm_debug:on"));
+        assert!(btn_active(&scene, "toggle_floating"));
+
+        // display_menu item reflects active resolution.
+        assert!(scene
+            .menu
+            .display_menu
+            .as_ref()
+            .unwrap()
+            .items
+            .iter()
+            .find(|it| it.action == "set_resolution:1920x1080")
+            .unwrap()
+            .active);
+
+        // App Bar icons reflect open built-in & external Wayland windows.
+        let ab_active = |s: &Scene, action: &str| {
+            s.bar
+                .app_bar
+                .as_ref()
+                .unwrap()
+                .buttons
+                .iter()
+                .find(|b| b.action == action)
+                .unwrap()
+                .active
+        };
+        assert!(ab_active(&scene, "open_window:settings"));
+        assert!(!ab_active(&scene, "launch_firefox"));
+        scene.add_client_window(7, "Mozilla Firefox".to_string(), 960, 580);
+        assert!(ab_active(&scene, "launch_firefox"));
+        scene.remove_client_window(7);
+        assert!(!ab_active(&scene, "launch_firefox"));
+
+        // Apps button & inline Power menu item reflect open menu state.
+        scene.execute_action("toggle_apps_menu");
+        assert!(ab_active(&scene, "toggle_apps_menu"));
+        scene.execute_action("toggle_power_menu");
+        assert!(scene
+            .menu
+            .apps_menu
+            .as_ref()
+            .unwrap()
+            .items
+            .iter()
+            .find(|it| it.action == "toggle_power_menu")
+            .unwrap()
+            .active);
+
+        // Render frame and verify accent color appears in the active Display tab button.
+        scene.dirty.mark_all_dirty();
+        let mut renderer = LlrRenderer::new(1920, 1080);
+        let _ = renderer.render_frame(&mut scene);
+        let win = scene.windows.windows.iter().find(|w| w.id == "settings").unwrap();
+        let sidebar = win.panels.iter().find(|p| p.id == "settings_sidebar").unwrap();
+        let disp_tab = sidebar
+            .buttons
+            .iter()
+            .find(|b| b.action == "select_tab:settings:page:tab_display")
+            .unwrap();
+        let px = win.rect.x + sidebar.rect.x + disp_tab.rect.x + 6;
+        let py = win.rect.y + sidebar.rect.y + disp_tab.rect.y + 6;
+        let off = ((py as usize) * 1920 + (px as usize)) * 4;
+        assert_eq!(
+            (renderer.pixels[off], renderer.pixels[off + 1], renderer.pixels[off + 2]),
+            (0x02, 0x84, 0xc7)
+        );
+    }
+
+    #[test]
+    fn all_builtin_ui_elements_default_opaque() {
+        let ui_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui");
+        let doc = xiara_lang::load_directory(&ui_dir).expect("load ui dir");
+        let scene = Scene::from_document(&doc, 1920, 1080);
+
+        for bar in [&scene.bar.floating_bar, &scene.bar.app_bar] {
+            if let Some(b) = bar {
+                assert_eq!(b.alpha, 255, "bar {} must default opaque", b.id);
+                assert_eq!(b.color.a, 255);
+                for btn in &b.buttons {
+                    assert_eq!(btn.alpha, 255);
+                    assert_eq!(btn.color.a, 255);
+                }
+                for t in &b.texts {
+                    assert_eq!(t.alpha, 255);
+                    assert_eq!(t.color.a, 255);
+                }
+                for el in &b.elements {
+                    assert_eq!(el.alpha, 255);
+                }
+                for ic in &b.icons {
+                    assert_eq!(ic.alpha, 255);
+                }
+            }
+        }
+
+        for m in [
+            &scene.menu.right_click_menu,
+            &scene.menu.apps_menu,
+            &scene.menu.power_menu,
+            &scene.menu.display_menu,
+        ]
+        .into_iter()
+        .flatten()
+        .chain(scene.menu.window_menus.iter())
+        .chain(scene.menu.notifications.iter())
+        .chain(scene.menu.popups.iter())
+        {
+            assert_eq!(m.alpha, 255, "menu {} must default opaque", m.id);
+            assert_eq!(m.color.a, 255);
+            for btn in &m.buttons {
+                assert_eq!(btn.alpha, 255);
+                assert_eq!(btn.color.a, 255);
+            }
+            for t in &m.texts {
+                assert_eq!(t.alpha, 255);
+                assert_eq!(t.color.a, 255);
+            }
+            for el in &m.elements {
+                assert_eq!(el.alpha, 255);
+            }
+            for ic in &m.icons {
+                assert_eq!(ic.alpha, 255);
+            }
+        }
+
+        for w in &scene.windows.windows {
+            assert_eq!(w.alpha, 255, "window {} must default opaque", w.id);
+            assert_eq!(w.color.a, 255);
+            assert_eq!(w.title_color.a, 255);
+            assert_eq!(w.text_color.a, 255);
+            if let Some(ref skin) = w.skin {
+                assert_eq!(skin.alpha, 255);
+            }
+            for p in &w.panels {
+                assert_eq!(p.alpha, 255);
+                assert_eq!(p.color.a, 255);
+                for btn in &p.buttons {
+                    assert_eq!(btn.alpha, 255);
+                    assert_eq!(btn.color.a, 255);
+                }
+                for t in &p.texts {
+                    assert_eq!(t.alpha, 255);
+                    assert_eq!(t.color.a, 255);
+                }
+                for el in &p.elements {
+                    assert_eq!(el.alpha, 255);
+                }
+                for ic in &p.icons {
+                    assert_eq!(ic.alpha, 255);
+                }
+            }
+            for btn in &w.buttons {
+                assert_eq!(btn.alpha, 255);
+                assert_eq!(btn.color.a, 255);
+            }
+            for t in &w.texts {
+                assert_eq!(t.alpha, 255);
+                assert_eq!(t.color.a, 255);
+            }
+            for el in &w.elements {
+                assert_eq!(el.alpha, 255);
+            }
+            for ic in &w.icons {
+                assert_eq!(ic.alpha, 255);
+            }
+        }
+    }
+
+    #[test]
+    fn per_element_alpha_and_rgba_blending_works() {
+        let src = r#"
+desktop color=#0000ff
+window id=glass title="Glass" x=20 y=20 w=120 h=120 z=2 radius=0 color=#ff0000 alpha=128 open=true
+  panel id=p1 x=10 y=44 w=40 h=40 radius=0 color=#00ff0080
+  button "B" x=60 y=44 w=40 h=40 radius=0 color=#ffffff alpha=0.5
+window id=solid title="Solid" x=160 y=20 w=120 h=120 z=1 radius=0 color=#ff0000 open=true
+"#;
+        let doc = parse_str(src).unwrap();
+        let mut scene = Scene::from_document(&doc, 320, 180);
+        scene.mouse.x = 310;
+        scene.mouse.y = 170;
+        assert_eq!(scene.windows.windows.iter().find(|w| w.id == "glass").unwrap().alpha, 128);
+        assert_eq!(scene.windows.windows.iter().find(|w| w.id == "solid").unwrap().alpha, 255);
+        assert_eq!(
+            scene.windows.windows.iter().find(|w| w.id == "glass").unwrap().panels[0].color.a,
+            0x80
+        );
+        assert_eq!(
+            scene.windows.windows.iter().find(|w| w.id == "glass").unwrap().buttons[0].alpha,
+            128
+        );
+
+        let mut renderer = LlrRenderer::new(320, 180);
+        scene.dirty.mark_all_dirty();
+        renderer.render_frame(&mut scene);
+
+        let px = |x: usize, y: usize| {
+            let i = (y * 320 + x) * 4;
+            (renderer.pixels[i], renderer.pixels[i + 1], renderer.pixels[i + 2], renderer.pixels[i + 3])
+        };
+
+        // Translucent red window (alpha=128) over blue desktop blends R and B cleanly.
+        let (r, g, b, a) = px(130, 130);
+        assert_eq!(a, 255);
+        assert!(r > 90 && b > 90 && g == 0, "expected red+blue blend, got ({r},{g},{b},{a})");
+
+        // Panel using #00ff0080 inside the translucent window shows green + background blend.
+        let (pr, pg, pb, pa) = px(40, 80);
+        assert_eq!(pa, 255);
+        assert!(pg > 90 && (pr > 20 || pb > 20), "expected green rgba blend, got ({pr},{pg},{pb},{pa})");
+
+        // Default solid window without alpha= remains 100% opaque.
+        let (sr, sg, sb, sa) = px(220, 100);
+        assert_eq!((sr, sg, sb, sa), (255, 0, 0, 255));
+    }
+
+    #[test]
+    fn cursor_size_scales_all_cursor_shapes_including_click() {
+        let ui_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui");
+        let doc = xiara_lang::load_directory(&ui_dir).expect("load ui dir");
+        let mut scene = Scene::from_document(&doc, 640, 480);
+
+        let count_opaque = |s: &Scene| {
+            let (_, _, w, h, rgba) = crate::llr::render_cursor_sprite(s);
+            let mut n = 0usize;
+            for i in 0..(w * h) as usize {
+                if rgba[i * 4 + 3] > 128 {
+                    n += 1;
+                }
+            }
+            n
+        };
+
+        for kind in [
+            CursorKind::Click,
+            CursorKind::Default,
+            CursorKind::TextSelect,
+            CursorKind::Loading,
+            CursorKind::Horizontal,
+        ] {
+            scene.mouse.kind = kind;
+            scene.execute_action("set_cursor_size:16");
+            let small_px = count_opaque(&scene);
+            scene.execute_action("set_cursor_size:26");
+            let large_px = count_opaque(&scene);
+            assert!(
+                large_px > small_px,
+                "expected {:?} cursor at 26px ({large_px} px) to be larger than at 16px ({small_px} px)",
+                kind
+            );
+        }
+    }
+
+    #[test]
+    fn notification_auto_hides_in_5_seconds_pauses_on_hover_and_renders_progress_bar() {
+        let ui_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui");
+        let doc = xiara_lang::load_directory(&ui_dir).expect("load ui dir");
+        let mut scene = Scene::from_document(&doc, 1280, 720);
+        scene.mouse.x = 10;
+        scene.mouse.y = 10;
+
+        scene.execute_action("toggle_notification");
+        let n_rect = {
+            let m = &scene.menu.notifications[0];
+            assert!(m.visible);
+            assert!((m.remaining_secs - 5.0).abs() < 0.001);
+            m.rect
+        };
+        let (track, fill_full) = scene.menu.notifications[0].progress_bar_layout().unwrap();
+        assert_eq!(fill_full, track.w);
+
+        let mut renderer = LlrRenderer::new(1280, 720);
+        scene.dirty.mark_all_dirty();
+        renderer.render_frame(&mut scene);
+        let px_off = ((track.y + 1) as usize * 1280 + (track.x + 2) as usize) * 4;
+        assert_eq!(
+            (renderer.pixels[px_off], renderer.pixels[px_off + 1], renderer.pixels[px_off + 2]),
+            (scene.theme.accent.r, scene.theme.accent.g, scene.theme.accent.b)
+        );
+
+        // Not hovered: counts down normally.
+        scene.tick_notifications(2.0);
+        assert!(scene.menu.notifications[0].visible);
+        assert!((scene.menu.notifications[0].remaining_secs - 3.0).abs() < 0.01);
+        let (_, fill_mid) = scene.menu.notifications[0].progress_bar_layout().unwrap();
+        assert!(fill_mid < fill_full && fill_mid > 0);
+
+        // Hovered: progress bar disappears and timer resets to 5.0s.
+        scene.move_mouse(n_rect.x + 20, n_rect.y + 20);
+        scene.tick_notifications(10.0);
+        assert!(scene.menu.notifications[0].visible);
+        assert!(scene.menu.notifications[0].hovered);
+        assert!((scene.menu.notifications[0].remaining_secs - 5.0).abs() < 0.01);
+        assert!(scene.menu.notifications[0].progress_bar_layout().is_none());
+        renderer.render_frame(&mut scene);
+        assert_eq!(
+            (renderer.pixels[px_off], renderer.pixels[px_off + 1], renderer.pixels[px_off + 2]),
+            (scene.theme.surface.r, scene.theme.surface.g, scene.theme.surface.b)
+        );
+
+        // Stop hovering: full progress bar reappears and countdown restarts from 5.0s.
+        scene.move_mouse(10, 10);
+        assert!(!scene.menu.notifications[0].hovered);
+        assert_eq!(
+            scene.menu.notifications[0].progress_bar_layout(),
+            Some((track, track.w))
+        );
+        scene.tick_notifications(4.0);
+        assert!(scene.menu.notifications[0].visible);
+        assert!((scene.menu.notifications[0].remaining_secs - 1.0).abs() < 0.01);
+
+        scene.tick_notifications(1.5);
+        assert!(!scene.menu.notifications[0].visible);
+        assert_eq!(scene.menu.notifications[0].remaining_secs, 0.0);
+    }
+
+    #[test]
+    fn apps_menu_toggles_closed_on_apps_button_click_and_has_power_separator() {
+        let ui_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui");
+        let doc = xiara_lang::load_directory(&ui_dir).expect("load ui dir");
+        let mut scene = Scene::from_document(&doc, 1280, 720);
+
+        let ab = scene.bar.app_bar.as_ref().unwrap();
+        let apps_btn = ab.buttons.iter().find(|b| b.action == "toggle_apps_menu").unwrap();
+        let bx = ab.rect.x + apps_btn.rect.x + apps_btn.rect.w / 2;
+        let by = ab.rect.y + apps_btn.rect.y + apps_btn.rect.h / 2;
+
+        // First click opens Apps menu.
+        scene.move_mouse(bx, by);
+        scene.left_click();
+        assert!(scene.menu.apps_menu.as_ref().unwrap().visible);
+
+        // Second click on Apps button hides Apps menu (does not reopen!).
+        scene.left_click();
+        assert!(!scene.menu.apps_menu.as_ref().unwrap().visible);
+        assert!(!scene.menu.power_menu.as_ref().unwrap().visible);
+
+        // Separator line sits cleanly between last app item and "Power Options...".
+        let am = scene.menu.apps_menu.as_ref().unwrap();
+        let sep_idx = am.separator_before_index().expect("separator index");
+        let sep_rect = am.separator_rect().expect("separator rect");
+        let prev_item = am.item_rect(sep_idx - 1);
+        let power_item = am.item_rect(sep_idx);
+        assert!(sep_rect.y >= prev_item.bottom() && sep_rect.bottom() <= power_item.y);
+
+        // Open Settings window and confirm Apps menu items do NOT receive active accent.
+        scene.execute_action("open_window:settings");
+        let am = scene.menu.apps_menu.as_ref().unwrap();
+        assert!(!am
+            .items
+            .iter()
+            .find(|it| it.action == "open_window:settings")
+            .unwrap()
+            .active);
+    }
+
+    #[test]
+    fn app_bar_active_indicator_square_dot_and_line() {
+        let ui_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui");
+        let doc = xiara_lang::load_directory(&ui_dir).expect("load ui dir");
+        let mut scene = Scene::from_document(&doc, 1280, 720);
+        scene.mouse.x = 1270;
+        scene.mouse.y = 10;
+
+        let ind_of = |s: &Scene, action: &str| {
+            s.bar
+                .app_bar
+                .as_ref()
+                .unwrap()
+                .buttons
+                .iter()
+                .find(|b| b.action == action)
+                .unwrap()
+                .app_indicator
+        };
+
+        assert_eq!(ind_of(&scene, "open_window:settings"), AppIndicator::None);
+
+        // Open Settings -> Focused (line + white 0.3 rounded square).
+        scene.execute_action("open_window:settings");
+        assert_eq!(ind_of(&scene, "open_window:settings"), AppIndicator::Focused);
+
+        // Open Welcome -> Welcome Focused (line), Settings Visible (dot).
+        scene.execute_action("open_window:welcome");
+        assert_eq!(ind_of(&scene, "open_window:welcome"), AppIndicator::Focused);
+        assert_eq!(ind_of(&scene, "open_window:settings"), AppIndicator::Visible);
+
+        // Render and verify line vs dot + white 0.3 background (no accent border ring).
+        let mut renderer = LlrRenderer::new(1280, 720);
+        scene.dirty.mark_all_dirty();
+        renderer.render_frame(&mut scene);
+
+        let ab = scene.bar.app_bar.as_ref().unwrap();
+        let welcome_btn = ab.buttons.iter().find(|b| b.action == "open_window:welcome").unwrap();
+        let settings_btn = ab.buttons.iter().find(|b| b.action == "open_window:settings").unwrap();
+        let px = |x: i32, y: i32| {
+            let off = (y as usize * 1280 + x as usize) * 4;
+            (renderer.pixels[off], renderer.pixels[off + 1], renderer.pixels[off + 2])
+        };
+        let acc = (scene.theme.accent.r, scene.theme.accent.g, scene.theme.accent.b);
+
+        // Focused Welcome button has accent line across center-5, center, center+5.
+        let wx = ab.rect.x + welcome_btn.rect.x + welcome_btn.rect.w / 2;
+        let wy = ab.rect.y + welcome_btn.rect.bottom() - 3;
+        assert_eq!(px(wx, wy), acc);
+        assert_eq!(px(wx - 5, wy), acc);
+        assert_eq!(px(wx + 5, wy), acc);
+
+        // Top-left inside rounded square blends white@0.3 over titlebar (NOT accent border).
+        let corner = px(ab.rect.x + welcome_btn.rect.x + 3, ab.rect.y + welcome_btn.rect.y + 3);
+        assert_ne!(corner, acc);
+        assert!(corner.0 > scene.theme.titlebar.r);
+
+        // Visible unfocused Settings button has accent dot at center, NOT at center-5 / center+5.
+        let sx = ab.rect.x + settings_btn.rect.x + settings_btn.rect.w / 2;
+        let sy = ab.rect.y + settings_btn.rect.bottom() - 3;
+        assert_eq!(px(sx, sy), acc);
+        assert_ne!(px(sx - 5, sy), acc);
+        assert_ne!(px(sx + 5, sy), acc);
+
+        // Clicking empty desktop unfocuses both -> both Visible (dot).
+        scene.move_mouse(10, 10);
+        scene.left_click();
+        assert_eq!(ind_of(&scene, "open_window:welcome"), AppIndicator::Visible);
+        assert_eq!(ind_of(&scene, "open_window:settings"), AppIndicator::Visible);
+
+        // Minimizing Settings -> Running (square only, no dot/line).
+        let s_win = scene.windows.windows.iter().find(|w| w.id == "settings").unwrap();
+        let min_rect = s_win.control_rects()[0];
+        scene.move_mouse(min_rect.x + 6, min_rect.y + 6);
+        scene.left_click();
+        assert_eq!(ind_of(&scene, "open_window:settings"), AppIndicator::Running);
     }
 }

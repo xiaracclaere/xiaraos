@@ -9,7 +9,7 @@ use xiara_lang::{
 use crate::font;
 use crate::scm::{DirtyGrid, Rect};
 
-/// Forces any UI surface color to be 100% opaque (zero transparency).
+/// Forces a color to be 100% opaque (used for base surfaces such as the desktop wallpaper layer).
 #[inline]
 pub const fn opaque(c: Color) -> Color {
     Color::rgb(c.r, c.g, c.b)
@@ -92,12 +92,12 @@ impl Default for MouseLayer {
 
 impl MouseLayer {
     pub fn bounds(&self) -> Rect {
-        let pad = self.size / 2 + 8;
+        let pad = (self.size * 3) / 5 + 8;
         Rect::new(
             self.x - pad,
             self.y - pad,
-            self.size * 2 + 16,
-            self.size * 2 + 16,
+            self.size * 2 + 20,
+            self.size * 2 + 20,
         )
     }
 }
@@ -111,7 +111,20 @@ pub struct TextItem {
     pub responsive: bool,
     pub text: String,
     pub color: Color,
+    pub alpha: u8,
     pub scale: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AppIndicator {
+    #[default]
+    None,
+    /// App is open (minimized — running in background, not visible on desktop).
+    Running,
+    /// App is visible on desktop, not currently focused.
+    Visible,
+    /// App is visible on desktop and is currently the focused window.
+    Focused,
 }
 
 #[derive(Debug, Clone)]
@@ -126,9 +139,12 @@ pub struct ButtonItem {
     pub color: Color,
     pub hover_color: Color,
     pub text_color: Color,
+    pub alpha: u8,
     pub action: String,
     pub hovered: bool,
     pub pressed: bool,
+    pub active: bool,
+    pub app_indicator: AppIndicator,
 }
 
 #[derive(Debug, Clone)]
@@ -153,6 +169,7 @@ pub struct ElementWidget {
     pub color_overrides: ThemeColors,
     pub border_color: Option<Color>,
     pub tint: Option<Color>,
+    pub alpha: u8,
     pub hovered: bool,
     pub pressed: bool,
 }
@@ -223,6 +240,7 @@ pub struct IconWidget {
     pub scale: usize,
     pub data: UiIconBinary,
     pub tint: Option<Color>,
+    pub alpha: u8,
 }
 
 impl IconWidget {
@@ -248,6 +266,7 @@ pub struct PanelItem {
     pub radius: i32,
     pub color: Color,
     pub border: Option<Color>,
+    pub alpha: u8,
     pub texts: Vec<TextItem>,
     pub buttons: Vec<ButtonItem>,
     pub elements: Vec<ElementWidget>,
@@ -260,7 +279,10 @@ pub struct MenuItemEntry {
     pub action: String,
     pub icon: Option<String>,
     pub hovered: bool,
+    pub active: bool,
 }
+
+pub const NOTIFICATION_DURATION_SECS: f32 = 5.0;
 
 #[derive(Debug, Clone)]
 pub struct MenuPanel {
@@ -270,7 +292,11 @@ pub struct MenuPanel {
     pub color: Color,
     pub border: Option<Color>,
     pub text_color: Color,
+    pub alpha: u8,
     pub visible: bool,
+    pub auto_hide_secs: f32,
+    pub remaining_secs: f32,
+    pub hovered: bool,
     pub items: Vec<MenuItemEntry>,
     pub texts: Vec<TextItem>,
     pub buttons: Vec<ButtonItem>,
@@ -279,7 +305,70 @@ pub struct MenuPanel {
 }
 
 impl MenuPanel {
+    /// Returns the progress bar track rect and filled width for auto-hiding notifications.
+    /// Hidden while the pointer hovers over the notification.
+    pub fn progress_bar_layout(&self) -> Option<(Rect, i32)> {
+        if self.auto_hide_secs <= 0.0 || self.hovered {
+            return None;
+        }
+        let inset_x = (self.radius - 2).clamp(6, 16);
+        let bar_w = (self.rect.w - inset_x * 2).max(4);
+        let track = Rect::new(self.rect.x + inset_x, self.rect.y + 3, bar_w, 3);
+        let frac = (self.remaining_secs / self.auto_hide_secs).clamp(0.0, 1.0);
+        let fill_w = (bar_w as f32 * frac).round() as i32;
+        Some((track, fill_w.clamp(0, bar_w)))
+    }
+    pub fn separator_before_index(&self) -> Option<usize> {
+        self.items
+            .iter()
+            .position(|it| it.action == "toggle_power_menu")
+            .filter(|&i| i > 0)
+    }
+
+    pub fn separator_rect(&self) -> Option<Rect> {
+        let sep_idx = self.separator_before_index()?;
+        let row_count = if self.items.len() > 18 {
+            (sep_idx + 1) / 2
+        } else {
+            sep_idx
+        };
+        let y = self.rect.y + 8 + (row_count as i32) * 30 + 4;
+        Some(Rect::new(self.rect.x + 12, y, (self.rect.w - 24).max(8), 1))
+    }
+
     pub fn item_rect(&self, index: usize) -> Rect {
+        if let Some(sep_idx) = self.separator_before_index() {
+            if self.items.len() > 18 {
+                let app_rows = (sep_idx + 1) / 2;
+                if index < sep_idx {
+                    let col = index / app_rows;
+                    let row = index % app_rows;
+                    let col_w = (self.rect.w - 18) / 2;
+                    return Rect::new(
+                        self.rect.x + 6 + (col as i32) * (col_w + 6),
+                        self.rect.y + 8 + (row as i32) * 30,
+                        col_w,
+                        28,
+                    );
+                } else {
+                    let row = app_rows + (index - sep_idx);
+                    return Rect::new(
+                        self.rect.x + 6,
+                        self.rect.y + 8 + (row as i32) * 30 + 10,
+                        self.rect.w - 12,
+                        28,
+                    );
+                }
+            } else {
+                let extra_y = if index >= sep_idx { 10 } else { 0 };
+                return Rect::new(
+                    self.rect.x + 6,
+                    self.rect.y + 8 + (index as i32) * 30 + extra_y,
+                    self.rect.w - 12,
+                    28,
+                );
+            }
+        }
         if self.items.len() > 18 {
             let rows = (self.items.len() + 1) / 2;
             let col = index / rows;
@@ -302,7 +391,17 @@ impl MenuPanel {
     }
 
     pub fn layout_above_bar(&mut self, _screen_w: i32, screen_h: i32) {
-        if self.items.len() > 18 {
+        if let Some(sep_idx) = self.separator_before_index() {
+            let tail = self.items.len() - sep_idx;
+            if self.items.len() > 18 {
+                let app_rows = (sep_idx + 1) / 2;
+                self.rect.w = 500;
+                self.rect.h = 16 + ((app_rows + tail) as i32) * 30 + 10;
+            } else {
+                self.rect.w = 264;
+                self.rect.h = 16 + (self.items.len() as i32) * 30 + 10;
+            }
+        } else if self.items.len() > 18 {
             let rows = ((self.items.len() + 1) / 2) as i32;
             self.rect.w = 500;
             self.rect.h = 16 + rows * 30;
@@ -335,6 +434,7 @@ pub struct BarPanel {
     pub radius: i32,
     pub color: Color,
     pub border: Option<Color>,
+    pub alpha: u8,
     pub visible: bool,
     pub texts: Vec<TextItem>,
     pub buttons: Vec<ButtonItem>,
@@ -388,6 +488,7 @@ pub struct WindowItem {
     pub border: Option<Color>,
     pub title_color: Color,
     pub text_color: Color,
+    pub alpha: u8,
     pub titlebar_height: i32,
     pub panels: Vec<PanelItem>,
     pub texts: Vec<TextItem>,
@@ -712,8 +813,8 @@ impl Default for DesktopLayer {
     fn default() -> Self {
         Self {
             gradient: vec![
-                Color::rgb(0x1c, 0x1c, 0x1e),
-                Color::rgb(0x2c, 0x2c, 0x2e),
+                Color::rgb(0x45, 0x1a, 0x03),
+                Color::rgb(0x9a, 0x34, 0x12),
             ],
             pattern_grid: false,
             pattern_color: Color::rgb(0x3f, 0x3f, 0x46),
@@ -775,6 +876,8 @@ pub struct Scene {
     pub wallpaper_grid_override: Option<bool>,
     pub cursor_size_override: Option<i32>,
     pub bar_top_override: Option<bool>,
+    pub active_wallpaper: String,
+    pub auto_resolution: bool,
     pub mouse: MouseLayer,
     pub menu: MenuLayer,
     pub bar: BarLayer,
@@ -785,6 +888,7 @@ pub struct Scene {
     pub shader_mode: u32,
     pub focused_input: Option<String>,
     pub focused_client: Option<u32>,
+    pub focused_window: Option<String>,
     pub bar_tooltip: Option<(String, Rect)>,
     drag: Option<DragState>,
     resize: Option<ResizeState>,
@@ -809,6 +913,8 @@ impl Scene {
             wallpaper_grid_override: None,
             cursor_size_override: None,
             bar_top_override: None,
+            active_wallpaper: "sunset".to_string(),
+            auto_resolution: true,
             mouse: MouseLayer::default(),
             menu: MenuLayer::default(),
             bar: BarLayer::default(),
@@ -819,6 +925,7 @@ impl Scene {
             shader_mode: 0,
             focused_input: None,
             focused_client: None,
+            focused_window: None,
             bar_tooltip: None,
             drag: None,
             resize: None,
@@ -877,6 +984,7 @@ impl Scene {
         self.mouse.x = self.mouse.x.clamp(0, width.saturating_sub(1) as i32);
         self.mouse.y = self.mouse.y.clamp(0, height.saturating_sub(1) as i32);
         self.dirty.resize(width, height);
+        self.sync_active_states();
         self.dirty.mark_all_dirty();
     }
 
@@ -988,14 +1096,22 @@ impl Scene {
                         .push(parse_window(node, base_dir, &theme, &sizes));
                 }
                 NodeKind::Menu => {
-                    let menu = parse_menu(node, base_dir, &theme, &sizes);
+                    let mut menu = parse_menu(node, base_dir, &theme, &sizes);
                     match node.prop_str("kind").unwrap_or("right_click") {
                         "right_click" => self.menu.right_click_menu = Some(menu),
                         "apps" => self.menu.apps_menu = Some(menu),
                         "power" => self.menu.power_menu = Some(menu),
                         "display" => self.menu.display_menu = Some(menu),
                         "window" => self.menu.window_menus.push(menu),
-                        "notification" => self.menu.notifications.push(menu),
+                        "notification" => {
+                            menu.auto_hide_secs = NOTIFICATION_DURATION_SECS;
+                            menu.remaining_secs = if menu.visible {
+                                NOTIFICATION_DURATION_SECS
+                            } else {
+                                0.0
+                            };
+                            self.menu.notifications.push(menu);
+                        }
                         "popup" => self.menu.popups.push(menu),
                         _ => self.menu.right_click_menu = Some(menu),
                     }
@@ -1016,6 +1132,8 @@ impl Scene {
 
         if let Some(ref grad) = self.wallpaper_override {
             self.desktop.gradient = grad.clone();
+        } else if self.active_wallpaper == "theme" {
+            self.desktop.gradient = vec![opaque(self.theme.background), opaque(self.theme.surface)];
         }
         if let Some(grid) = self.wallpaper_grid_override {
             self.desktop.pattern_grid = grid;
@@ -1031,6 +1149,7 @@ impl Scene {
 
         self.windows.sort_front_to_back();
         self.layout_bars();
+        self.sync_active_states();
         self.dirty.mark_all_dirty();
     }
 
@@ -1259,10 +1378,11 @@ impl Scene {
             hovered_ctrl: None,
             client_id: Some(client_id),
             skin,
-            color: opaque(self.theme.surface),
-            border: Some(opaque(self.theme.border)),
-            title_color: opaque(self.theme.titlebar),
-            text_color: opaque(self.theme.text),
+            color: self.theme.surface,
+            border: Some(self.theme.border),
+            title_color: self.theme.titlebar,
+            text_color: self.theme.text,
+            alpha: 255,
             titlebar_height: 34,
             panels: Vec::new(),
             texts: Vec::new(),
@@ -1275,12 +1395,31 @@ impl Scene {
         self.windows.sort_front_to_back();
         self.focused_input = None;
         self.focused_client = Some(client_id);
+        self.focused_window = Some(format!("client_{client_id}"));
+        self.sync_active_states();
         self.dirty.mark_rect_dirty(rect);
         content
     }
 
+    fn refocus_top_visible_window(&mut self) {
+        let top = self
+            .windows
+            .windows
+            .iter()
+            .filter(|w| w.is_visible())
+            .max_by_key(|w| w.z)
+            .map(|w| (w.id.clone(), w.client_id));
+        if let Some((wid, cid)) = top {
+            self.focused_window = Some(wid);
+            self.focused_client = cid;
+        } else {
+            self.focused_window = None;
+            self.focused_client = None;
+        }
+    }
+
     pub fn remove_client_window(&mut self, client_id: u32) {
-        if let Some(pos) = self
+        let removed_id = if let Some(pos) = self
             .windows
             .windows
             .iter()
@@ -1288,10 +1427,16 @@ impl Scene {
         {
             let removed = self.windows.windows.remove(pos);
             self.dirty.mark_rect_dirty(removed.rect);
+            Some(removed.id)
+        } else {
+            None
+        };
+        if self.focused_client == Some(client_id)
+            || (removed_id.is_some() && self.focused_window == removed_id)
+        {
+            self.refocus_top_visible_window();
         }
-        if self.focused_client == Some(client_id) {
-            self.focused_client = None;
-        }
+        self.sync_active_states();
     }
 
     pub fn update_client_title(&mut self, client_id: u32, title: String) {
@@ -1305,6 +1450,7 @@ impl Scene {
                 w.icon = Some(infer_window_icon("", &title));
                 w.title = title;
                 self.dirty.mark_rect_dirty(w.titlebar_rect());
+                self.sync_active_states();
             }
         }
     }
@@ -1327,7 +1473,7 @@ impl Scene {
             &self.menu.display_menu,
         ] {
             if let Some(mp) = m {
-                if mp.visible {
+                if mp.visible && mp.alpha == 255 && mp.color.a == 255 {
                     overlay_rects.push(mp.rect);
                 }
             }
@@ -1339,17 +1485,17 @@ impl Scene {
             .chain(self.menu.notifications.iter())
             .chain(self.menu.popups.iter())
         {
-            if m.visible {
+            if m.visible && m.alpha == 255 && m.color.a == 255 {
                 overlay_rects.push(m.rect);
             }
         }
         if let Some(ref fb) = self.bar.floating_bar {
-            if fb.visible {
+            if fb.visible && fb.alpha == 255 && fb.color.a == 255 {
                 overlay_rects.push(fb.rect);
             }
         }
         if let Some(ref ab) = self.bar.app_bar {
-            if ab.visible {
+            if ab.visible && ab.alpha == 255 && ab.color.a == 255 {
                 overlay_rects.push(ab.rect);
             }
         }
@@ -1362,7 +1508,12 @@ impl Scene {
             let cid = cw.client_id.unwrap();
             let mut occluders = overlay_rects.clone();
             for other in &self.windows.windows {
-                if other.is_visible() && other.z > cw.z {
+                let other_opaque = if other.skin.is_some() {
+                    other.alpha == 255
+                } else {
+                    other.alpha == 255 && other.color.a == 255
+                };
+                if other.is_visible() && other.z > cw.z && other_opaque {
                     occluders.push(other.rect);
                 }
             }
@@ -1668,6 +1819,15 @@ impl Scene {
         }
         for m in &mut self.menu.notifications {
             update_menu(dirty, m, px, py);
+            let was_hovered = m.hovered;
+            let now_hovered = m.visible && m.rect.contains(px, py);
+            m.hovered = now_hovered;
+            if now_hovered {
+                m.remaining_secs = m.auto_hide_secs.max(NOTIFICATION_DURATION_SECS);
+            }
+            if was_hovered != now_hovered && m.visible {
+                dirty.mark_rect_dirty(Rect::new(m.rect.x, m.rect.y, m.rect.w, 10));
+            }
         }
         for m in &mut self.menu.popups {
             update_menu(dirty, m, px, py);
@@ -1917,6 +2077,74 @@ impl Scene {
             self.mouse.anim_phase =
                 (self.mouse.anim_phase + dt_secs * 6.0) % std::f32::consts::TAU;
             self.dirty.mark_rect_dirty(self.mouse.bounds());
+        }
+    }
+
+    pub fn show_notification(&mut self, title: Option<&str>, body: Option<&str>) {
+        self.layout_bars();
+        let (mx, my) = (self.mouse.x, self.mouse.y);
+        if let Some(m) = self.menu.notifications.first_mut() {
+            if let Some(t) = title {
+                if let Some(t0) = m.texts.get_mut(0) {
+                    t0.text = t.to_string();
+                }
+            }
+            if let Some(b) = body {
+                if let Some(t1) = m.texts.get_mut(1) {
+                    t1.text = b.to_string();
+                }
+            }
+            m.visible = true;
+            m.remaining_secs = m.auto_hide_secs.max(NOTIFICATION_DURATION_SECS);
+            m.hovered = m.rect.contains(mx, my);
+            self.dirty.mark_rect_dirty(m.rect);
+        }
+        self.sync_active_states();
+    }
+
+    pub fn tick_notifications(&mut self, dt: f32) {
+        if dt <= 0.0 {
+            return;
+        }
+        let (mx, my) = (self.mouse.x, self.mouse.y);
+        let mut any_hidden = false;
+        for m in &mut self.menu.notifications {
+            if !m.visible || m.auto_hide_secs <= 0.0 {
+                continue;
+            }
+            let was_hovered = m.hovered;
+            let hovered = m.rect.contains(mx, my);
+            m.hovered = hovered;
+            if hovered {
+                m.remaining_secs = m.auto_hide_secs.max(NOTIFICATION_DURATION_SECS);
+                if !was_hovered {
+                    self.dirty
+                        .mark_rect_dirty(Rect::new(m.rect.x, m.rect.y, m.rect.w, 10));
+                }
+                continue;
+            }
+            if was_hovered {
+                self.dirty
+                    .mark_rect_dirty(Rect::new(m.rect.x, m.rect.y, m.rect.w, 10));
+            }
+            let prev_fill = m.progress_bar_layout().map(|(_, fw)| fw).unwrap_or(0);
+            m.remaining_secs = (m.remaining_secs - dt).max(0.0);
+            if m.remaining_secs <= 0.0 {
+                m.visible = false;
+                m.hovered = false;
+                self.dirty.mark_rect_dirty(m.rect);
+                any_hidden = true;
+            } else {
+                let new_fill = m.progress_bar_layout().map(|(_, fw)| fw).unwrap_or(0);
+                if new_fill != prev_fill {
+                    self.dirty
+                        .mark_rect_dirty(Rect::new(m.rect.x, m.rect.y, m.rect.w, 10));
+                }
+            }
+        }
+        if any_hidden {
+            self.sync_active_states();
+            self.update_cursor_kind();
         }
     }
 
@@ -2319,6 +2547,12 @@ impl Scene {
     }
 
     pub fn left_click(&mut self) -> ActionResult {
+        let res = self.left_click_inner();
+        self.sync_active_states();
+        res
+    }
+
+    fn left_click_inner(&mut self) -> ActionResult {
         let (px, py) = (self.mouse.x, self.mouse.y);
         self.set_pressed_at(px, py);
         let prev_input = self.focused_input.clone();
@@ -2390,8 +2624,18 @@ impl Scene {
                     None => ActionResult::None,
                 };
             } else {
+                let on_apps_btn = self.bar.app_bar.as_ref().is_some_and(|ab| {
+                    ab.visible
+                        && ab.rect.contains(px, py)
+                        && hit_test_buttons(&ab.buttons, ab.rect.x, ab.rect.y, px, py).as_deref()
+                            == Some("toggle_apps_menu")
+                });
                 self.close_power_menu();
                 self.close_apps_menu();
+                if on_apps_btn {
+                    clear_input_if_needed(self, None);
+                    return ActionResult::None;
+                }
             }
         }
         if self.menu.display_menu.as_ref().is_some_and(|m| m.visible) {
@@ -2747,13 +2991,16 @@ impl Scene {
                 clear_input_if_needed(self, None);
                 if ctrl == 0 {
                     // Minimize
+                    let mut was_focused = false;
                     if let Some(w) = self.windows.windows.iter_mut().find(|w| w.id == id) {
                         w.minimized = true;
                         w.hovered_ctrl = None;
                         self.dirty.mark_rect_dirty(w.rect);
-                        if self.focused_client == w.client_id && w.client_id.is_some() {
-                            self.focused_client = None;
-                        }
+                        was_focused = self.focused_window.as_deref() == Some(id.as_str())
+                            || (self.focused_client == w.client_id && w.client_id.is_some());
+                    }
+                    if was_focused {
+                        self.refocus_top_visible_window();
                     }
                     return ActionResult::None;
                 } else if ctrl == 1 {
@@ -2789,10 +3036,12 @@ impl Scene {
                         });
                     if let Some((cid, r)) = client_to_close {
                         self.dirty.mark_rect_dirty(r);
+                        if self.focused_window.as_deref() == Some(id.as_str())
+                            || (cid.is_some() && self.focused_client == cid)
+                        {
+                            self.refocus_top_visible_window();
+                        }
                         if let Some(cid) = cid {
-                            if self.focused_client == Some(cid) {
-                                self.focused_client = None;
-                            }
                             return ActionResult::CloseClient(cid);
                         }
                     }
@@ -2800,6 +3049,7 @@ impl Scene {
                 }
             }
 
+            self.focused_window = Some(id.clone());
             if let Some(ref inp) = clicked_input_id {
                 clear_input_if_needed(self, Some(inp));
                 self.focused_input = Some(inp.clone());
@@ -2819,6 +3069,7 @@ impl Scene {
         } else {
             clear_input_if_needed(self, None);
             self.focused_client = None;
+            self.focused_window = None;
         }
 
         ActionResult::None
@@ -2908,15 +3159,18 @@ impl Scene {
                 self.dirty.mark_rect_dirty(m.rect);
             }
         }
+        self.sync_active_states();
     }
 
     pub fn toggle_scm_debug(&mut self) {
         self.scm_debug = !self.scm_debug;
+        self.sync_active_states();
         self.dirty.mark_all_dirty();
     }
 
     pub fn cycle_shader(&mut self) {
         self.shader_mode = (self.shader_mode + 1) % 3;
+        self.sync_active_states();
         self.dirty.mark_all_dirty();
     }
 
@@ -2961,6 +3215,7 @@ impl Scene {
                 })
                 .unwrap_or_default();
             let mut menu_vis: BTreeMap<String, bool> = BTreeMap::new();
+            let mut notif_remaining: BTreeMap<String, f32> = BTreeMap::new();
             for m in [
                 &self.menu.right_click_menu,
                 &self.menu.apps_menu,
@@ -2979,6 +3234,9 @@ impl Scene {
                 .chain(self.menu.popups.iter())
             {
                 menu_vis.insert(m.id.clone(), m.visible);
+            }
+            for m in &self.menu.notifications {
+                notif_remaining.insert(m.id.clone(), m.remaining_secs);
             }
             let floating_vis = self.bar.floating_bar.as_ref().map(|b| b.visible);
             let app_vis = self.bar.app_bar.as_ref().map(|b| b.visible);
@@ -3008,10 +3266,10 @@ impl Scene {
             }
             let base_dir = doc.base_dir.as_deref();
             for mut cw in client_wins {
-                cw.color = opaque(self.theme.surface);
-                cw.border = Some(opaque(self.theme.border));
-                cw.title_color = opaque(self.theme.titlebar);
-                cw.text_color = opaque(self.theme.text);
+                cw.color = self.theme.surface;
+                cw.border = Some(self.theme.border);
+                cw.title_color = self.theme.titlebar;
+                cw.text_color = self.theme.text;
                 cw.skin = load_window_skin_by_src(
                     "assets/window.xiarauielement",
                     &cw.id,
@@ -3020,6 +3278,9 @@ impl Scene {
                     base_dir,
                     &self.theme,
                 );
+                if let Some(ref mut s) = cw.skin {
+                    s.alpha = cw.alpha;
+                }
                 self.windows.windows.push(cw);
             }
             self.windows.sort_front_to_back();
@@ -3060,12 +3321,15 @@ impl Scene {
                             orig_rect: rect,
                             responsive: true,
                             radius: 8,
-                            color: opaque(self.theme.surface),
-                            hover_color: opaque(self.theme.accent),
-                            text_color: opaque(self.theme.text),
+                            color: self.theme.surface,
+                            hover_color: self.theme.accent,
+                            text_color: self.theme.text,
+                            alpha: 255,
                             action: it.action.clone(),
                             hovered: false,
                             pressed: false,
+                            active: false,
+                            app_indicator: AppIndicator::None,
                         });
                         next_x += 40;
                     }
@@ -3095,6 +3359,11 @@ impl Scene {
                     m.visible = v;
                 }
             }
+            for m in &mut self.menu.notifications {
+                if let Some(&rem) = notif_remaining.get(&m.id) {
+                    m.remaining_secs = rem;
+                }
+            }
             if let (Some(ref mut fb), Some(v)) = (&mut self.bar.floating_bar, floating_vis) {
                 fb.visible = v;
             }
@@ -3114,6 +3383,7 @@ impl Scene {
             self.theme = theme;
             self.dirty.mark_all_dirty();
         }
+        self.sync_active_states();
     }
 
     pub fn set_theme(&mut self, name: &str) {
@@ -3151,6 +3421,7 @@ impl Scene {
                     action: action.clone(),
                     icon: Some(icon.clone()),
                     hovered: false,
+                    active: false,
                 });
             }
             m.items.splice(insert_at..insert_at, new_entries);
@@ -3187,21 +3458,287 @@ impl Scene {
                     orig_rect: rect,
                     responsive: true,
                     radius: 8,
-                    color: opaque(self.theme.surface),
-                    hover_color: opaque(self.theme.accent),
-                    text_color: opaque(self.theme.text),
+                    color: self.theme.surface,
+                    hover_color: self.theme.accent,
+                    text_color: self.theme.text,
+                    alpha: 255,
                     action: action.clone(),
                     hovered: false,
                     pressed: false,
+                    active: false,
+                    app_indicator: AppIndicator::None,
                 });
                 next_x += 40;
             }
             self.dirty.mark_rect_dirty(ab.rect);
         }
         self.layout_bars();
+        self.sync_active_states();
+    }
+
+    fn is_action_active(&self, action: &str) -> bool {
+        if action.is_empty() {
+            return false;
+        }
+        if let Some(spec) = action.strip_prefix("select_tab:") {
+            let mut parts = spec.splitn(3, ':');
+            if let (Some(win_id), Some(_group), Some(panel_id)) =
+                (parts.next(), parts.next(), parts.next())
+            {
+                return self
+                    .windows
+                    .windows
+                    .iter()
+                    .find(|w| w.id == win_id)
+                    .and_then(|w| w.panels.iter().find(|p| p.id == panel_id))
+                    .is_some_and(|p| p.visible);
+            }
+            return false;
+        }
+        if let Some(spec) = action.strip_prefix("set_accent:") {
+            return if spec == "default" {
+                self.accent_override.is_none()
+            } else {
+                Color::from_hex(spec).is_some_and(|c| self.theme.accent.same_rgb(c))
+            };
+        }
+        if let Some(preset) = action.strip_prefix("set_wallpaper:") {
+            return self.active_wallpaper == preset;
+        }
+        if let Some(spec) = action.strip_prefix("set_resolution:") {
+            return if spec == "auto" {
+                self.auto_resolution
+            } else if let Some((ws, hs)) = spec.split_once('x') {
+                if let (Ok(w), Ok(h)) = (ws.parse::<i32>(), hs.parse::<i32>()) {
+                    !self.auto_resolution && self.width as i32 == w && self.height as i32 == h
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+        }
+        if let Some(spec) = action.strip_prefix("set_bar_position:") {
+            let top = self
+                .bar
+                .app_bar
+                .as_ref()
+                .map(|b| b.position_top)
+                .unwrap_or(false);
+            return (spec == "top") == top;
+        }
+        if let Some(spec) = action.strip_prefix("set_cursor_size:") {
+            return spec.parse::<i32>().ok() == Some(self.mouse.size);
+        }
+        if let Some(spec) = action.strip_prefix("set_shader:") {
+            return spec.parse::<u32>().ok() == Some(self.shader_mode);
+        }
+        if let Some(spec) = action.strip_prefix("set_scm_debug:") {
+            return if spec == "on" {
+                self.scm_debug
+            } else if spec == "off" {
+                !self.scm_debug
+            } else {
+                false
+            };
+        }
+        if let Some(win_id) = action.strip_prefix("open_window:") {
+            return self
+                .windows
+                .windows
+                .iter()
+                .any(|w| w.id == win_id && w.open && !w.minimized);
+        }
+        if action.starts_with("launch_desktop:") {
+            let entry = self
+                .menu
+                .apps_menu
+                .as_ref()
+                .and_then(|am| am.items.iter().find(|it| it.action == action));
+            if let Some(it) = entry {
+                let icon_match = it.icon.as_deref();
+                let label_low = it.label.to_lowercase();
+                return self.windows.windows.iter().any(|w| {
+                    w.client_id.is_some()
+                        && w.open
+                        && !w.minimized
+                        && ((icon_match.is_some() && w.icon.as_deref() == icon_match)
+                            || (!label_low.is_empty() && w.title.to_lowercase().contains(&label_low)))
+                });
+            }
+            return false;
+        }
+        if let Some(app) = action.strip_prefix("launch_") {
+            return self.windows.windows.iter().any(|w| {
+                w.client_id.is_some() && w.open && !w.minimized && w.icon.as_deref() == Some(app)
+            });
+        }
+        match action {
+            "set_theme_dark" => self.active_theme == "dark",
+            "set_theme_light" => self.active_theme == "light",
+            "toggle_wallpaper_grid" => self.desktop.pattern_grid,
+            "toggle_floating" => self.bar.floating_bar.as_ref().is_some_and(|b| b.visible),
+            "toggle_notification" => self.menu.notifications.first().is_some_and(|m| m.visible),
+            "toggle_popup" => self.menu.popups.first().is_some_and(|m| m.visible),
+            "toggle_scm_debug" => self.scm_debug,
+            "toggle_apps_menu" => self.menu.apps_menu.as_ref().is_some_and(|m| m.visible),
+            "toggle_power_menu" => self.menu.power_menu.as_ref().is_some_and(|m| m.visible),
+            "toggle_display_menu" => self.menu.display_menu.as_ref().is_some_and(|m| m.visible),
+            _ => false,
+        }
+    }
+
+    fn app_indicator_for_action(&self, action: &str) -> AppIndicator {
+        let eval_matching = |pred: &dyn Fn(&WindowItem) -> bool| -> AppIndicator {
+            let mut any_running = false;
+            let mut any_visible = false;
+            for w in &self.windows.windows {
+                if !pred(w) || !w.open {
+                    continue;
+                }
+                any_running = true;
+                if !w.minimized {
+                    any_visible = true;
+                    if self.focused_window.as_deref() == Some(w.id.as_str()) {
+                        return AppIndicator::Focused;
+                    }
+                }
+            }
+            if any_visible {
+                AppIndicator::Visible
+            } else if any_running {
+                AppIndicator::Running
+            } else {
+                AppIndicator::None
+            }
+        };
+
+        if let Some(win_id) = action.strip_prefix("open_window:") {
+            return eval_matching(&|w| w.id == win_id);
+        }
+        if action.starts_with("launch_desktop:") {
+            let entry = self
+                .menu
+                .apps_menu
+                .as_ref()
+                .and_then(|am| am.items.iter().find(|it| it.action == action));
+            if let Some(it) = entry {
+                let icon_match = it.icon.as_deref();
+                let label_low = it.label.to_lowercase();
+                return eval_matching(&|w| {
+                    w.client_id.is_some()
+                        && ((icon_match.is_some() && w.icon.as_deref() == icon_match)
+                            || (!label_low.is_empty()
+                                && w.title.to_lowercase().contains(&label_low)))
+                });
+            }
+            return AppIndicator::None;
+        }
+        if let Some(app) = action.strip_prefix("launch_") {
+            return eval_matching(&|w| w.client_id.is_some() && w.icon.as_deref() == Some(app));
+        }
+        AppIndicator::None
+    }
+
+    pub fn sync_active_states(&mut self) {
+        let check = |s: &Scene, action: &str| s.is_action_active(action);
+
+        let mut btn_changes: Vec<Rect> = Vec::new();
+        let snapshot = self.clone();
+
+        let sync_btns = |btns: &mut [ButtonItem], ox: i32, oy: i32, dirty_list: &mut Vec<Rect>| {
+            for b in btns.iter_mut() {
+                let next = check(&snapshot, &b.action);
+                if next != b.active {
+                    b.active = next;
+                    dirty_list.push(Rect::new(ox + b.rect.x, oy + b.rect.y, b.rect.w, b.rect.h));
+                }
+            }
+        };
+        let sync_menu = |m: &mut MenuPanel, dirty_list: &mut Vec<Rect>| {
+            let rects: Vec<Rect> = (0..m.items.len()).map(|i| m.item_rect(i)).collect();
+            for (i, it) in m.items.iter_mut().enumerate() {
+                let suppress_app_accent = m.id == "apps_menu"
+                    && (it.action.starts_with("open_window:") || it.action.starts_with("launch_"));
+                let next = if suppress_app_accent {
+                    false
+                } else {
+                    check(&snapshot, &it.action)
+                };
+                if next != it.active {
+                    it.active = next;
+                    if m.visible {
+                        dirty_list.push(rects[i]);
+                    }
+                }
+            }
+            sync_btns(&mut m.buttons, m.rect.x, m.rect.y, dirty_list);
+        };
+
+        for m in [
+            &mut self.menu.right_click_menu,
+            &mut self.menu.apps_menu,
+            &mut self.menu.power_menu,
+            &mut self.menu.display_menu,
+        ]
+        .into_iter()
+        .flatten()
+        .chain(self.menu.window_menus.iter_mut())
+        .chain(self.menu.notifications.iter_mut())
+        .chain(self.menu.popups.iter_mut())
+        {
+            sync_menu(m, &mut btn_changes);
+        }
+        if let Some(ref mut fb) = self.bar.floating_bar {
+            sync_btns(&mut fb.buttons, fb.rect.x, fb.rect.y, &mut btn_changes);
+        }
+        if let Some(ref mut ab) = self.bar.app_bar {
+            for b in ab.buttons.iter_mut() {
+                if b.icon.is_some() && b.label.is_empty() {
+                    let next_ind = snapshot.app_indicator_for_action(&b.action);
+                    let next_active = next_ind != AppIndicator::None;
+                    if b.app_indicator != next_ind || b.active != next_active {
+                        b.app_indicator = next_ind;
+                        b.active = next_active;
+                        btn_changes.push(Rect::new(
+                            ab.rect.x + b.rect.x,
+                            ab.rect.y + b.rect.y,
+                            b.rect.w,
+                            b.rect.h,
+                        ));
+                    }
+                } else {
+                    let next = check(&snapshot, &b.action);
+                    if next != b.active {
+                        b.active = next;
+                        btn_changes.push(Rect::new(
+                            ab.rect.x + b.rect.x,
+                            ab.rect.y + b.rect.y,
+                            b.rect.w,
+                            b.rect.h,
+                        ));
+                    }
+                }
+            }
+        }
+        for w in &mut self.windows.windows {
+            sync_btns(&mut w.buttons, w.rect.x, w.rect.y, &mut btn_changes);
+            for p in &mut w.panels {
+                sync_btns(&mut p.buttons, w.rect.x + p.rect.x, w.rect.y + p.rect.y, &mut btn_changes);
+            }
+        }
+        for r in btn_changes {
+            self.dirty.mark_rect_dirty(r);
+        }
     }
 
     pub fn execute_action(&mut self, action: &str) -> ActionResult {
+        let res = self.execute_action_inner(action);
+        self.sync_active_states();
+        res
+    }
+
+    fn execute_action_inner(&mut self, action: &str) -> ActionResult {
         if let Some(win_id) = action.strip_prefix("open_window:") {
             let max_z = self.windows.max_z();
             if let Some(w) = self.windows.windows.iter_mut().find(|w| w.id == win_id) {
@@ -3210,6 +3747,8 @@ impl Scene {
                 w.z = max_z + 1;
                 self.dirty.mark_rect_dirty(w.rect);
             }
+            self.focused_window = Some(win_id.to_string());
+            self.focused_client = None;
             self.windows.sort_front_to_back();
             return ActionResult::None;
         }
@@ -3248,39 +3787,46 @@ impl Scene {
             return ActionResult::None;
         }
         if let Some(preset) = action.strip_prefix("set_wallpaper:") {
-            match preset {
-                "default" => {
+            let resolved_preset = match preset {
+                "default" | "sunset" => {
+                    self.wallpaper_override = None;
+                    self.desktop.gradient =
+                        vec![Color::rgb(0x45, 0x1a, 0x03), Color::rgb(0x9a, 0x34, 0x12)];
+                    "sunset"
+                }
+                "theme" => {
                     self.wallpaper_override = None;
                     self.desktop.gradient =
                         vec![opaque(self.theme.background), opaque(self.theme.surface)];
+                    "theme"
                 }
                 "midnight" => {
                     let g = vec![Color::rgb(0x0f, 0x17, 0x2a), Color::rgb(0x1e, 0x29, 0x3b)];
                     self.wallpaper_override = Some(g.clone());
                     self.desktop.gradient = g;
+                    "midnight"
                 }
                 "indigo" => {
                     let g = vec![Color::rgb(0x1e, 0x1b, 0x4b), Color::rgb(0x31, 0x2e, 0x81)];
                     self.wallpaper_override = Some(g.clone());
                     self.desktop.gradient = g;
+                    "indigo"
                 }
                 "emerald" => {
                     let g = vec![Color::rgb(0x06, 0x4e, 0x3b), Color::rgb(0x0f, 0x76, 0x6e)];
                     self.wallpaper_override = Some(g.clone());
                     self.desktop.gradient = g;
-                }
-                "sunset" => {
-                    let g = vec![Color::rgb(0x45, 0x1a, 0x03), Color::rgb(0x9a, 0x34, 0x12)];
-                    self.wallpaper_override = Some(g.clone());
-                    self.desktop.gradient = g;
+                    "emerald"
                 }
                 "slate" => {
                     let g = vec![Color::rgb(0x18, 0x18, 0x1b), Color::rgb(0x3f, 0x3f, 0x46)];
                     self.wallpaper_override = Some(g.clone());
                     self.desktop.gradient = g;
+                    "slate"
                 }
                 _ => return ActionResult::None,
-            }
+            };
+            self.active_wallpaper = resolved_preset.to_string();
             self.dirty.mark_all_dirty();
             return ActionResult::None;
         }
@@ -3373,9 +3919,11 @@ impl Scene {
             other if other.starts_with("set_resolution:") => {
                 let spec = &other["set_resolution:".len()..];
                 if spec == "auto" {
+                    self.auto_resolution = true;
                     ActionResult::SetResolution(0, 0)
                 } else if let Some((ws, hs)) = spec.split_once('x') {
                     if let (Ok(w), Ok(h)) = (ws.parse::<i32>(), hs.parse::<i32>()) {
+                        self.auto_resolution = false;
                         ActionResult::SetResolution(w, h)
                     } else {
                         ActionResult::None
@@ -3411,6 +3959,13 @@ impl Scene {
                 self.layout_bars();
                 if let Some(m) = self.menu.notifications.first_mut() {
                     m.visible = !m.visible;
+                    if m.visible {
+                        m.remaining_secs = m.auto_hide_secs.max(NOTIFICATION_DURATION_SECS);
+                        m.hovered = m.rect.contains(self.mouse.x, self.mouse.y);
+                    } else {
+                        m.remaining_secs = 0.0;
+                        m.hovered = false;
+                    }
                     self.dirty.mark_rect_dirty(m.rect);
                 }
                 ActionResult::None
@@ -3642,7 +4197,7 @@ fn parse_element(
         "text",
     ] {
         if let Some(c) = node.prop_color_themed(key, theme) {
-            color_overrides.set_var(key, opaque(c));
+            color_overrides.set_var(key, c);
         }
     }
     if node.props.contains_key("accent") && !has_explicit_accent_border {
@@ -3685,10 +4240,9 @@ fn parse_element(
     } else {
         String::new()
     };
-    let text_color = opaque(
-        node.prop_color_themed("text_color", &color_overrides)
-            .unwrap_or(color_overrides.text),
-    );
+    let text_color = node
+        .prop_color_themed("text_color", &color_overrides)
+        .unwrap_or(color_overrides.text);
     let text_scale = node.prop_i32("text_scale").unwrap_or(1).max(1) as usize;
     let on_click = node
         .prop_str("on_click")
@@ -3719,7 +4273,8 @@ fn parse_element(
         on_hover,
         color_overrides,
         border_color,
-        tint: node.prop_color_themed("tint", theme).map(opaque),
+        tint: node.prop_color_themed("tint", theme),
+        alpha: node.prop_alpha("alpha").unwrap_or(255),
         hovered: false,
         pressed: false,
     })
@@ -3754,7 +4309,8 @@ fn parse_icon(node: &UiNode, base_dir: Option<&Path>, theme: &ThemeColors) -> Op
         responsive: node.prop_bool("responsive").unwrap_or(true),
         scale: node.prop_i32("scale").unwrap_or(1).max(1) as usize,
         data,
-        tint: node.prop_color_themed("tint", theme).map(opaque),
+        tint: node.prop_color_themed("tint", theme),
+        alpha: node.prop_alpha("alpha").unwrap_or(255),
     })
 }
 
@@ -3768,28 +4324,21 @@ fn parse_text(node: &UiNode, theme: &ThemeColors) -> TextItem {
         orig_y: y,
         responsive: node.prop_bool("responsive").unwrap_or(true),
         text: node.label.clone().unwrap_or_default(),
-        color: opaque(
-            node.prop_color_themed("color", theme)
-                .unwrap_or(theme.text),
-        ),
+        color: node.prop_color_themed("color", theme).unwrap_or(theme.text),
+        alpha: node.prop_alpha("alpha").unwrap_or(255),
         scale: node.prop_i32("scale").unwrap_or(1).max(1) as usize,
     }
 }
 
 fn parse_button(node: &UiNode, theme: &ThemeColors, sizes: &SizeVars) -> ButtonItem {
-    let color = opaque(
-        node.prop_color_themed("color", theme)
-            .unwrap_or(theme.accent),
-    );
-    let hover_color = opaque(
-        node.prop_color_themed("hover", theme).unwrap_or_else(|| {
-            if color.same_rgb(theme.accent) {
-                ThemeColors::lighten(theme.accent, 0.18)
-            } else {
-                color
-            }
-        }),
-    );
+    let color = node.prop_color_themed("color", theme).unwrap_or(theme.accent);
+    let hover_color = node.prop_color_themed("hover", theme).unwrap_or_else(|| {
+        if color.same_rgb(theme.accent) {
+            ThemeColors::lighten(theme.accent, 0.18)
+        } else {
+            color
+        }
+    });
     let rect = Rect::new(
         node.prop_i32_sized("x", sizes).unwrap_or(0),
         node.prop_i32_sized("y", sizes).unwrap_or(0),
@@ -3809,13 +4358,15 @@ fn parse_button(node: &UiNode, theme: &ThemeColors, sizes: &SizeVars) -> ButtonI
         radius: node.prop_i32_sized("radius", sizes).unwrap_or(8),
         color,
         hover_color,
-        text_color: opaque(
-            node.prop_color_themed("text_color", theme)
-                .unwrap_or(theme.text),
-        ),
+        text_color: node
+            .prop_color_themed("text_color", theme)
+            .unwrap_or(theme.text),
+        alpha: node.prop_alpha("alpha").unwrap_or(255),
         action: node.prop_str("action").unwrap_or("").to_string(),
         hovered: false,
         pressed: false,
+        active: false,
+        app_indicator: AppIndicator::None,
     }
 }
 
@@ -3860,11 +4411,11 @@ fn parse_panel(
         orig_rect: rect,
         responsive: node.prop_bool("responsive").unwrap_or(true),
         radius: node.prop_i32_sized("radius", sizes).unwrap_or(8),
-        color: opaque(
-            node.prop_color_themed("color", theme)
-                .unwrap_or(theme.background),
-        ),
-        border: node.prop_color_themed("border", theme).map(opaque),
+        color: node
+            .prop_color_themed("color", theme)
+            .unwrap_or(theme.background),
+        border: node.prop_color_themed("border", theme),
+        alpha: node.prop_alpha("alpha").unwrap_or(255),
         texts,
         buttons,
         elements,
@@ -3919,7 +4470,7 @@ fn parse_bar(
             NodeKind::Clock => {
                 clock_right_margin = Some(ch.prop_i32("x").unwrap_or(16));
                 clock_y = ch.prop_i32("y").unwrap_or(14);
-                clock_color = opaque(ch.prop_color_themed("color", theme).unwrap_or(clock_color));
+                clock_color = ch.prop_color_themed("color", theme).unwrap_or(clock_color);
             }
             _ => {}
         }
@@ -3931,11 +4482,11 @@ fn parse_bar(
         position_top,
         rect: Rect::new(0, y, w, h),
         radius: node.prop_i32("radius").unwrap_or(0),
-        color: opaque(
-            node.prop_color_themed("color", theme)
-                .unwrap_or(theme.titlebar),
-        ),
-        border: node.prop_color_themed("border", theme).map(opaque),
+        color: node
+            .prop_color_themed("color", theme)
+            .unwrap_or(theme.titlebar),
+        border: node.prop_color_themed("border", theme),
+        alpha: node.prop_alpha("alpha").unwrap_or(255),
         visible: node.prop_bool("visible").unwrap_or(!is_floating),
         texts,
         buttons,
@@ -3981,6 +4532,7 @@ fn load_window_skin_by_src(
         color_overrides: theme.clone(),
         border_color,
         tint: None,
+        alpha: 255,
         hovered: false,
         pressed: false,
     })
@@ -4069,7 +4621,11 @@ fn parse_window(
         node.prop_i32_sized("h", sizes).unwrap_or(280),
     );
     let radius = node.prop_i32_sized("radius", sizes).unwrap_or(15);
-    let skin = load_window_skin(node, rect, radius, base_dir, theme);
+    let alpha = node.prop_alpha("alpha").unwrap_or(255);
+    let mut skin = load_window_skin(node, rect, radius, base_dir, theme);
+    if let Some(ref mut s) = skin {
+        s.alpha = alpha;
+    }
     let resizable = node.prop_bool("resizable").unwrap_or_else(|| {
         skin.as_ref()
             .map(|s| s.data.resize_mode != ResizeMode::Fixed)
@@ -4098,19 +4654,17 @@ fn parse_window(
         hovered_ctrl: None,
         client_id: None,
         skin,
-        color: opaque(
-            node.prop_color_themed("color", theme)
-                .unwrap_or(theme.surface),
-        ),
-        border: node.prop_color_themed("border", theme).map(opaque),
-        title_color: opaque(
-            node.prop_color_themed("title_color", theme)
-                .unwrap_or(theme.titlebar),
-        ),
-        text_color: opaque(
-            node.prop_color_themed("text_color", theme)
-                .unwrap_or(theme.text),
-        ),
+        color: node
+            .prop_color_themed("color", theme)
+            .unwrap_or(theme.surface),
+        border: node.prop_color_themed("border", theme),
+        title_color: node
+            .prop_color_themed("title_color", theme)
+            .unwrap_or(theme.titlebar),
+        text_color: node
+            .prop_color_themed("text_color", theme)
+            .unwrap_or(theme.text),
+        alpha,
         titlebar_height: 34,
         panels,
         texts,
@@ -4138,6 +4692,7 @@ fn parse_menu(
                 action: ch.prop_str("action").unwrap_or("").to_string(),
                 icon: ch.prop_str("icon").map(|s| s.to_string()),
                 hovered: false,
+                active: false,
             }),
             NodeKind::Text => texts.push(parse_text(ch, theme)),
             NodeKind::Button => buttons.push(parse_button(ch, theme, sizes)),
@@ -4154,8 +4709,17 @@ fn parse_menu(
             _ => {}
         }
     }
+    let sep_extra = if items
+        .iter()
+        .position(|it| it.action == "toggle_power_menu")
+        .is_some_and(|i| i > 0)
+    {
+        10
+    } else {
+        0
+    };
     let default_h = if !items.is_empty() {
-        16 + (items.len() as i32) * 30
+        16 + (items.len() as i32) * 30 + sep_extra
     } else {
         92
     };
@@ -4168,16 +4732,18 @@ fn parse_menu(
             node.prop_i32_sized("h", sizes).unwrap_or(default_h),
         ),
         radius: node.prop_i32_sized("radius", sizes).unwrap_or(10),
-        color: opaque(
-            node.prop_color_themed("color", theme)
-                .unwrap_or(theme.surface),
-        ),
-        border: node.prop_color_themed("border", theme).map(opaque),
-        text_color: opaque(
-            node.prop_color_themed("text_color", theme)
-                .unwrap_or(theme.text),
-        ),
+        color: node
+            .prop_color_themed("color", theme)
+            .unwrap_or(theme.surface),
+        border: node.prop_color_themed("border", theme),
+        text_color: node
+            .prop_color_themed("text_color", theme)
+            .unwrap_or(theme.text),
+        alpha: node.prop_alpha("alpha").unwrap_or(255),
         visible: node.prop_bool("visible").unwrap_or(false),
+        auto_hide_secs: 0.0,
+        remaining_secs: 0.0,
+        hovered: false,
         items,
         texts,
         buttons,

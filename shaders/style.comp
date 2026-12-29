@@ -84,7 +84,8 @@ void main() {
             if (bw > 0.0) {
                 float outer = 1.0 - smoothstep(-0.6, 0.6, sdf);
                 float inner = 1.0 - smoothstep(-bw - 0.6, -bw + 0.6, sdf);
-                vec4 shape = mix(rr.border_colors[i], color, inner);
+                vec4 border_col = mix(under, vec4(rr.border_colors[i].rgb, 1.0), rr.border_colors[i].a);
+                vec4 shape = mix(border_col, color, inner);
                 color = mix(under, shape, outer);
             } else {
                 float cov = 1.0 - smoothstep(-0.6, 0.6, sdf);

@@ -258,4 +258,44 @@ element "Go" src="assets/button.xiarauielement" w=btn_w h=$btn_h
         assert_eq!(doc.nodes[1].prop_i32_sized("w", &sizes), Some(160));
         assert_eq!(doc.nodes[1].prop_i32_sized("h", &sizes), Some(44));
     }
+
+    #[test]
+    fn parses_alpha_and_multiplies_color_alpha() {
+        let src = r#"
+panel id=a alpha=255
+panel id=b alpha=128
+panel id=c alpha=0
+panel id=d alpha=-5
+panel id=e alpha=999
+panel id=f alpha=0.5
+panel id=g alpha=1.0
+panel id=h alpha=0.0
+panel id=i alpha=50%
+panel id=j alpha=100%
+panel id=k alpha=120%
+panel id=l
+"#;
+        let doc = parse_str(src).unwrap();
+        assert_eq!(doc.nodes[0].prop_alpha("alpha"), Some(255));
+        assert_eq!(doc.nodes[1].prop_alpha("alpha"), Some(128));
+        assert_eq!(doc.nodes[2].prop_alpha("alpha"), Some(0));
+        assert_eq!(doc.nodes[3].prop_alpha("alpha"), Some(0));
+        assert_eq!(doc.nodes[4].prop_alpha("alpha"), Some(255));
+        assert_eq!(doc.nodes[5].prop_alpha("alpha"), Some(128));
+        assert_eq!(doc.nodes[6].prop_alpha("alpha"), Some(255));
+        assert_eq!(doc.nodes[7].prop_alpha("alpha"), Some(0));
+        assert_eq!(doc.nodes[8].prop_alpha("alpha"), Some(128));
+        assert_eq!(doc.nodes[9].prop_alpha("alpha"), Some(255));
+        assert_eq!(doc.nodes[10].prop_alpha("alpha"), Some(255));
+        assert_eq!(doc.nodes[11].prop_alpha("alpha"), None);
+
+        let solid = Color::rgb(10, 20, 30);
+        assert_eq!(solid.with_alpha_mul(255), solid);
+        assert_eq!(solid.with_alpha_mul(0), Color::rgba(10, 20, 30, 0));
+        assert_eq!(solid.with_alpha_mul(128), Color::rgba(10, 20, 30, 128));
+
+        let semi = Color::rgba(10, 20, 30, 128);
+        assert_eq!(semi.with_alpha_mul(128), Color::rgba(10, 20, 30, 64));
+        assert_eq!(semi.with_alpha_mul(255), semi);
+    }
 }

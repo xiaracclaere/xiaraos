@@ -1,6 +1,6 @@
 # XiaraOS System Build & Boot
 
-This directory holds the kernel configuration, CSD-blocking preload library, and build/boot scripts for standalone **XiaraOS Beta v0.2**.
+This directory holds the kernel configuration, CSD-blocking preload library, and build/boot scripts for standalone **XiaraOS Beta v0.3**.
 
 ## Structure
 

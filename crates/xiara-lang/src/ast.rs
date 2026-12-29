@@ -68,6 +68,29 @@ impl Color {
     pub const fn same_rgb(self, other: Color) -> bool {
         self.r == other.r && self.g == other.g && self.b == other.b
     }
+
+    /// Multiplies this color's alpha channel by `alpha` (`0..=255`).
+    #[inline]
+    pub const fn with_alpha_mul(self, alpha: u8) -> Self {
+        if alpha == 255 {
+            return self;
+        }
+        if alpha == 0 || self.a == 0 {
+            return Self {
+                r: self.r,
+                g: self.g,
+                b: self.b,
+                a: 0,
+            };
+        }
+        let a = ((self.a as u16 * alpha as u16 + 127) / 255) as u8;
+        Self {
+            r: self.r,
+            g: self.g,
+            b: self.b,
+            a,
+        }
+    }
 }
 
 /// Canonical placeholder colors drawn inside `.xiarauielement` assets (e.g. in XiaraPaint).
@@ -420,6 +443,37 @@ impl UiNode {
 
     pub fn prop_bool(&self, key: &str) -> Option<bool> {
         self.props.get(key).and_then(PropValue::as_bool)
+    }
+
+    /// Parses an `alpha` property expressed as:
+    /// - integer `0..=255` (e.g. `alpha=255`, `alpha=180`, `alpha=0`)
+    /// - normalized float `0.0..=1.0` (e.g. `alpha=0.8`, `alpha=1.0`, `alpha=0.0`)
+    /// - percentage `0%..=100%` (e.g. `alpha=80%`)
+    pub fn prop_alpha(&self, key: &str) -> Option<u8> {
+        match self.props.get(key)? {
+            PropValue::Int(n) => Some((*n).clamp(0, 255) as u8),
+            PropValue::Text(s) => {
+                let t = s.trim();
+                if let Some(pct_str) = t.strip_suffix('%') {
+                    let pct = pct_str.trim().parse::<f32>().ok()?;
+                    if !pct.is_finite() {
+                        return None;
+                    }
+                    Some(((pct.clamp(0.0, 100.0) / 100.0) * 255.0).round() as u8)
+                } else {
+                    let f = t.parse::<f32>().ok()?;
+                    if !f.is_finite() {
+                        return None;
+                    }
+                    if (0.0..=1.0).contains(&f) && t.contains('.') {
+                        Some((f * 255.0).round().clamp(0.0, 255.0) as u8)
+                    } else {
+                        Some(f.round().clamp(0.0, 255.0) as u8)
+                    }
+                }
+            }
+            _ => None,
+        }
     }
 
     pub fn prop_color(&self, key: &str) -> Option<Color> {

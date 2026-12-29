@@ -86,6 +86,7 @@ impl LlrRenderer {
         let rows = scene.dirty.rows();
         let focused_input = scene.focused_input.as_deref();
         let theme_accent = scene.theme.accent;
+        let theme_surface = scene.theme.surface;
         let theme_muted = scene.theme.muted;
         let theme_text = scene.theme.text;
         let mut tile_buf = [0u8; TILE_PIXELS * 4];
@@ -120,6 +121,7 @@ impl LlrRenderer {
                     needs_under: &mut needs_under,
                     corner_id: &mut corner_id,
                     rounded_rects: &rounded_rects,
+                    alpha_scale: 255,
                     open_pixels: tile_px_count,
                     skipped_llr: 0,
                 };
@@ -130,27 +132,27 @@ impl LlrRenderer {
                 // 2. Menu Layer (right_click -> apps -> power -> window_menus -> notifications -> popups)
                 if tile.open_pixels > 0 {
                     if let Some(ref m) = scene.menu.right_click_menu {
-                        draw_menu(&mut tile, m, focused_input, theme_accent, theme_muted);
+                        draw_menu(&mut tile, m, focused_input, theme_accent, theme_surface, theme_muted);
                     }
                 }
                 if tile.open_pixels > 0 {
                     if let Some(ref m) = scene.menu.apps_menu {
-                        draw_menu(&mut tile, m, focused_input, theme_accent, theme_muted);
+                        draw_menu(&mut tile, m, focused_input, theme_accent, theme_surface, theme_muted);
                     }
                 }
                 if tile.open_pixels > 0 {
                     if let Some(ref m) = scene.menu.power_menu {
-                        draw_menu(&mut tile, m, focused_input, theme_accent, theme_muted);
+                        draw_menu(&mut tile, m, focused_input, theme_accent, theme_surface, theme_muted);
                     }
                 }
                 if tile.open_pixels > 0 {
                     if let Some(ref m) = scene.menu.display_menu {
-                        draw_menu(&mut tile, m, focused_input, theme_accent, theme_muted);
+                        draw_menu(&mut tile, m, focused_input, theme_accent, theme_surface, theme_muted);
                     }
                 }
                 if tile.open_pixels > 0 {
                     for m in &scene.menu.window_menus {
-                        draw_menu(&mut tile, m, focused_input, theme_accent, theme_muted);
+                        draw_menu(&mut tile, m, focused_input, theme_accent, theme_surface, theme_muted);
                         if tile.open_pixels == 0 {
                             break;
                         }
@@ -158,7 +160,7 @@ impl LlrRenderer {
                 }
                 if tile.open_pixels > 0 {
                     for m in &scene.menu.notifications {
-                        draw_menu(&mut tile, m, focused_input, theme_accent, theme_muted);
+                        draw_menu(&mut tile, m, focused_input, theme_accent, theme_surface, theme_muted);
                         if tile.open_pixels == 0 {
                             break;
                         }
@@ -166,7 +168,7 @@ impl LlrRenderer {
                 }
                 if tile.open_pixels > 0 {
                     for m in &scene.menu.popups {
-                        draw_menu(&mut tile, m, focused_input, theme_accent, theme_muted);
+                        draw_menu(&mut tile, m, focused_input, theme_accent, theme_surface, theme_muted);
                         if tile.open_pixels == 0 {
                             break;
                         }
@@ -184,6 +186,7 @@ impl LlrRenderer {
                                 responsive: false,
                                 text: text.clone(),
                                 color: scene.theme.text,
+                                alpha: 255,
                                 scale: 1,
                             };
                             draw_text(&mut tile, tr.x, tr.y, &label);
@@ -196,12 +199,12 @@ impl LlrRenderer {
                 // 3. Bar Layer (floating_bar -> app_bar)
                 if tile.open_pixels > 0 {
                     if let Some(ref fb) = scene.bar.floating_bar {
-                        draw_bar(&mut tile, fb, focused_input, theme_accent, theme_muted);
+                        draw_bar(&mut tile, fb, focused_input, theme_accent, theme_surface, theme_muted);
                     }
                 }
                 if tile.open_pixels > 0 {
                     if let Some(ref ab) = scene.bar.app_bar {
-                        draw_bar(&mut tile, ab, focused_input, theme_accent, theme_muted);
+                        draw_bar(&mut tile, ab, focused_input, theme_accent, theme_surface, theme_muted);
                     }
                 }
 
@@ -211,7 +214,7 @@ impl LlrRenderer {
                         draw_icon(&mut tile, 0, 0, ic);
                     }
                     for el in &scene.windows.top_elements {
-                        draw_element_sharp(&mut tile, 0, 0, el, focused_input, theme_accent, theme_muted);
+                        draw_element_sharp(&mut tile, 0, 0, el, focused_input, theme_accent, theme_muted, 255);
                     }
                 }
 
@@ -243,6 +246,7 @@ impl LlrRenderer {
                             responsive: false,
                             text: w.title.clone(),
                             color: w.text_color,
+                            alpha: 255,
                             scale: 1,
                         };
                         draw_text(&mut tile, w.rect.x, w.rect.y, &title_text);
@@ -258,10 +262,11 @@ impl LlrRenderer {
                                 focused_input,
                                 theme_accent,
                                 theme_muted,
+                                255,
                             );
                         }
                         for b in &w.buttons {
-                            draw_button(&mut tile, w.rect.x, w.rect.y, b, theme_accent);
+                            draw_button(&mut tile, w.rect.x, w.rect.y, b, theme_accent, theme_surface);
                         }
                         for t in &w.texts {
                             draw_text(&mut tile, w.rect.x, w.rect.y, t);
@@ -284,19 +289,32 @@ impl LlrRenderer {
                                     focused_input,
                                     theme_accent,
                                     theme_muted,
+                                    255,
                                 );
                             }
                             for b in &p.buttons {
-                                draw_button(&mut tile, pox, poy, b, theme_accent);
+                                draw_button(&mut tile, pox, poy, b, theme_accent, theme_surface);
                             }
                             for t in &p.texts {
                                 draw_text(&mut tile, pox, poy, t);
                             }
-                            let pr = Rect::new(pox, poy, p.rect.w, p.rect.h);
-                            if let Some(bc) = p.border {
-                                draw_rounded_border(&mut tile, pr, p.radius, bc);
+                            if p.alpha > 0 {
+                                let pr = Rect::new(pox, poy, p.rect.w, p.rect.h);
+                                if let Some(bc) = p.border {
+                                    draw_rounded_border(
+                                        &mut tile,
+                                        pr,
+                                        p.radius,
+                                        bc.with_alpha_mul(p.alpha),
+                                    );
+                                }
+                                draw_rounded_rect(
+                                    &mut tile,
+                                    pr,
+                                    p.radius,
+                                    p.color.with_alpha_mul(p.alpha),
+                                );
                             }
-                            draw_rounded_rect(&mut tile, pr, p.radius, p.color);
                         }
 
                         // Window frame itself: rendered as a `.xiarauielement` skin when available!
@@ -309,14 +327,25 @@ impl LlrRenderer {
                                 None,
                                 theme_accent,
                                 theme_muted,
+                                w.alpha,
                             );
-                        } else {
+                        } else if w.alpha > 0 {
                             let tb = w.titlebar_rect();
-                            draw_rect(&mut tile, tb, w.title_color);
+                            draw_rect(&mut tile, tb, w.title_color.with_alpha_mul(w.alpha));
                             if let Some(bc) = w.border {
-                                draw_rounded_border(&mut tile, w.rect, w.radius, bc);
+                                draw_rounded_border(
+                                    &mut tile,
+                                    w.rect,
+                                    w.radius,
+                                    bc.with_alpha_mul(w.alpha),
+                                );
                             }
-                            draw_rounded_rect(&mut tile, w.rect, w.radius, w.color);
+                            draw_rounded_rect(
+                                &mut tile,
+                                w.rect,
+                                w.radius,
+                                w.color.with_alpha_mul(w.alpha),
+                            );
                         }
 
                         if tile.open_pixels == 0 {
@@ -387,11 +416,16 @@ impl LlrRenderer {
 
 fn collect_rounded_rects(scene: &Scene) -> Vec<RoundedRect> {
     let mut list = Vec::new();
-    let push_el = |list: &mut Vec<RoundedRect>, el: &ElementWidget, ox: i32, oy: i32| {
-        if el.radius > 0 {
+    let push_el = |list: &mut Vec<RoundedRect>, el: &ElementWidget, ox: i32, oy: i32, alpha_mul: u8| {
+        let eff_alpha = if alpha_mul == 255 {
+            el.alpha
+        } else {
+            ((el.alpha as u16 * alpha_mul as u16 + 127) / 255) as u8
+        };
+        if el.radius > 0 && eff_alpha > 0 {
             let clamped_r = el.radius.min(el.rect.w / 2).min(el.rect.h / 2).max(0) as f32;
             let (bw, bc) = match el.border_color {
-                Some(c) => (1.0, c.to_norm_f32()),
+                Some(c) => (1.0, c.with_alpha_mul(eff_alpha).to_norm_f32()),
                 None => (0.0, [0.0, 0.0, 0.0, 0.0]),
             };
             let r = RoundedRect {
@@ -418,7 +452,7 @@ fn collect_rounded_rects(scene: &Scene) -> Vec<RoundedRect> {
         if let Some(mp) = m {
             if mp.visible {
                 for el in &mp.elements {
-                    push_el(&mut list, el, mp.rect.x, mp.rect.y);
+                    push_el(&mut list, el, mp.rect.x, mp.rect.y, 255);
                 }
             }
         }
@@ -432,44 +466,44 @@ fn collect_rounded_rects(scene: &Scene) -> Vec<RoundedRect> {
     {
         if m.visible {
             for el in &m.elements {
-                push_el(&mut list, el, m.rect.x, m.rect.y);
+                push_el(&mut list, el, m.rect.x, m.rect.y, 255);
             }
         }
     }
     if let Some(ref fb) = scene.bar.floating_bar {
         if fb.visible {
             for el in &fb.elements {
-                push_el(&mut list, el, fb.rect.x, fb.rect.y);
+                push_el(&mut list, el, fb.rect.x, fb.rect.y, 255);
             }
         }
     }
     if let Some(ref ab) = scene.bar.app_bar {
         if ab.visible {
             for el in &ab.elements {
-                push_el(&mut list, el, ab.rect.x, ab.rect.y);
+                push_el(&mut list, el, ab.rect.x, ab.rect.y, 255);
             }
         }
     }
     for el in &scene.windows.top_elements {
-        push_el(&mut list, el, 0, 0);
+        push_el(&mut list, el, 0, 0, 255);
     }
     for w in &scene.windows.windows {
         if !w.is_visible() {
             continue;
         }
         for el in &w.elements {
-            push_el(&mut list, el, w.rect.x, w.rect.y);
+            push_el(&mut list, el, w.rect.x, w.rect.y, 255);
         }
         for p in &w.panels {
             if !p.visible {
                 continue;
             }
             for el in &p.elements {
-                push_el(&mut list, el, w.rect.x + p.rect.x, w.rect.y + p.rect.y);
+                push_el(&mut list, el, w.rect.x + p.rect.x, w.rect.y + p.rect.y, 255);
             }
         }
         if let Some(ref skin) = w.skin {
-            push_el(&mut list, skin, w.rect.x, w.rect.y);
+            push_el(&mut list, skin, w.rect.x, w.rect.y, w.alpha);
         }
     }
     list
@@ -484,6 +518,7 @@ struct TileCanvas<'a> {
     needs_under: &'a mut [bool; TILE_PIXELS],
     corner_id: &'a mut [u8; TILE_PIXELS],
     rounded_rects: &'a [RoundedRect],
+    alpha_scale: u8,
     open_pixels: usize,
     skipped_llr: usize,
 }
@@ -676,7 +711,16 @@ fn draw_element_sharp(
     focused_input: Option<&str>,
     accent: Color,
     muted: Color,
+    alpha_mul: u8,
 ) {
+    let eff_alpha = if alpha_mul == 255 {
+        el.alpha
+    } else {
+        ((el.alpha as u16 * alpha_mul as u16 + 127) / 255) as u8
+    };
+    if eff_alpha == 0 {
+        return;
+    }
     let abs = Rect::new(ox + el.rect.x, oy + el.rect.y, el.rect.w, el.rect.h);
     let Some(inter) = abs.intersect(tile.rect) else {
         return;
@@ -691,12 +735,14 @@ fn draw_element_sharp(
 
     // Front-to-back LLR: draw grip, focus ring, caret, and label FIRST so they sit on top of the element body.
     if el.resizable && el.editable && !el.is_window_skin {
-        draw_resize_grip(tile, abs, if is_focused { accent } else { muted });
+        let grip_c = if is_focused { accent } else { muted }.with_alpha_mul(eff_alpha);
+        draw_resize_grip(tile, abs, grip_c);
     }
     if is_focused {
-        draw_rounded_border(tile, abs, el.radius, accent);
+        let ring_c = accent.with_alpha_mul(eff_alpha);
+        draw_rounded_border(tile, abs, el.radius, ring_c);
         let inset = Rect::new(abs.x + 1, abs.y + 1, (abs.w - 2).max(1), (abs.h - 2).max(1));
-        draw_rounded_border(tile, inset, (el.radius - 1).max(0), accent);
+        draw_rounded_border(tile, inset, (el.radius - 1).max(0), ring_c);
     }
 
     if let Some(ref label) = el.label {
@@ -716,7 +762,7 @@ fn draw_element_sharp(
                 abs.x + text_x
             };
             let caret = Rect::new(caret_x, abs.y + text_y, 2, th.max(12));
-            draw_rect(tile, caret, accent);
+            draw_rect(tile, caret, accent.with_alpha_mul(eff_alpha));
         }
 
         if !label.is_empty() {
@@ -728,13 +774,14 @@ fn draw_element_sharp(
                 responsive: false,
                 text: label.clone(),
                 color: el.text_color,
+                alpha: eff_alpha,
                 scale: el.text_scale,
             };
             draw_text(tile, abs.x, abs.y, &item);
         }
     } else if is_focused {
         let caret = Rect::new(abs.x + 12, abs.y + (abs.h - 14) / 2, 2, 14);
-        draw_rect(tile, caret, accent);
+        draw_rect(tile, caret, accent.with_alpha_mul(eff_alpha));
     }
 
     let dst_w = abs.w.max(1) as usize;
@@ -776,6 +823,7 @@ fn draw_element_sharp(
                     c = xiara_lang::ThemeColors::lighten(c, 0.14);
                 }
             }
+            c = c.with_alpha_mul(eff_alpha);
             if in_v_corner && (px < abs.x + r || px >= abs.right() - r) {
                 tile.blend_corner_foreground(px, py, c, rect_id);
             } else {
@@ -786,6 +834,9 @@ fn draw_element_sharp(
 }
 
 fn draw_icon(tile: &mut TileCanvas<'_>, ox: i32, oy: i32, ic: &IconWidget) {
+    if ic.alpha == 0 {
+        return;
+    }
     let abs = ic.rect_at(ox, oy);
     let Some(inter) = abs.intersect(tile.rect) else {
         return;
@@ -814,7 +865,7 @@ fn draw_icon(tile: &mut TileCanvas<'_>, ox: i32, oy: i32, ic: &IconWidget) {
                 ic.data.pixels[p_off + 2],
                 ic.data.pixels[p_off + 3],
             );
-            let c = apply_tint(raw, ic.tint);
+            let c = apply_tint(raw, ic.tint).with_alpha_mul(ic.alpha);
             tile.blend_pixel(px, py, c);
         }
     }
@@ -896,6 +947,10 @@ fn draw_resize_grip(tile: &mut TileCanvas<'_>, rect: Rect, color: Color) {
 }
 
 fn draw_text(tile: &mut TileCanvas<'_>, ox: i32, oy: i32, item: &TextItem) {
+    let col = item.color.with_alpha_mul(item.alpha);
+    if col.a == 0 {
+        return;
+    }
     let w = font::text_width(&item.text, item.scale);
     let h = font::text_height(item.scale);
     let bounds = Rect::new(ox + item.x - 2, oy + item.y - 2, w + 4, h + 6);
@@ -905,8 +960,8 @@ fn draw_text(tile: &mut TileCanvas<'_>, ox: i32, oy: i32, item: &TextItem) {
 
     font::rasterize_text(ox + item.x, oy + item.y, &item.text, item.scale, |px, py, cov| {
         if cov > 0 {
-            let a = ((item.color.a as u32 * cov as u32 + 127) / 255) as u8;
-            tile.blend_pixel(px, py, Color::rgba(item.color.r, item.color.g, item.color.b, a));
+            let a = ((col.a as u32 * cov as u32 + 127) / 255) as u8;
+            tile.blend_pixel(px, py, Color::rgba(col.r, col.g, col.b, a));
         }
     });
 }
@@ -969,17 +1024,82 @@ fn draw_window_controls(
     }
 }
 
-fn draw_button(tile: &mut TileCanvas<'_>, ox: i32, oy: i32, b: &ButtonItem, accent: Color) {
+fn draw_button(
+    tile: &mut TileCanvas<'_>,
+    ox: i32,
+    oy: i32,
+    b: &ButtonItem,
+    accent: Color,
+    surface: Color,
+) {
+    if b.alpha == 0 {
+        return;
+    }
     let abs = Rect::new(ox + b.rect.x, oy + b.rect.y, b.rect.w, b.rect.h);
     if abs.intersect(tile.rect).is_none() {
         return;
     }
-    let fg = if (b.hovered || b.pressed) && b.hover_color.same_rgb(accent) {
+    let is_icon_only = b.icon.is_some() && b.label.is_empty();
+    let app_ind = if is_icon_only {
+        b.app_indicator
+    } else {
+        crate::scene::AppIndicator::None
+    };
+    if app_ind != crate::scene::AppIndicator::None {
+        let icon_kind = b.icon.as_deref().unwrap();
+        let acc = accent.with_alpha_mul(b.alpha);
+        match app_ind {
+            crate::scene::AppIndicator::Focused => {
+                let line_w = 14;
+                let line_r = Rect::new(abs.x + (abs.w - line_w) / 2, abs.bottom() - 4, line_w, 3);
+                draw_rounded_rect(tile, line_r, 1, acc);
+            }
+            crate::scene::AppIndicator::Visible => {
+                let dot_r = Rect::new(abs.x + (abs.w - 4) / 2, abs.bottom() - 5, 4, 4);
+                draw_rounded_rect(tile, dot_r, 2, acc);
+            }
+            crate::scene::AppIndicator::Running | crate::scene::AppIndicator::None => {}
+        }
+        let prev_alpha = tile.alpha_scale;
+        tile.alpha_scale = ((prev_alpha as u16 * b.alpha as u16 + 127) / 255) as u8;
+        let icon_y_shift = match app_ind {
+            crate::scene::AppIndicator::Focused | crate::scene::AppIndicator::Visible => -2,
+            _ => -1,
+        };
+        draw_menu_icon(
+            tile,
+            abs.x + (b.rect.w - 16) / 2,
+            abs.y + (b.rect.h - 16) / 2 + icon_y_shift,
+            icon_kind,
+            b.text_color,
+            accent,
+        );
+        tile.alpha_scale = prev_alpha;
+        let bg_a = if b.pressed {
+            60
+        } else if b.hovered {
+            102
+        } else {
+            77 // ~0.3 opacity white
+        };
+        draw_rounded_rect(
+            tile,
+            abs,
+            b.radius,
+            Color::rgba(255, 255, 255, bg_a).with_alpha_mul(b.alpha),
+        );
+        return;
+    }
+    let is_neutral = b.color.same_rgb(surface);
+    let active_fill = b.active && !is_icon_only && is_neutral;
+    let fg = if active_fill || ((b.hovered || b.pressed) && b.hover_color.same_rgb(accent)) {
         Color::rgb(255, 255, 255)
     } else {
         b.text_color
     };
     if let Some(ref icon_kind) = b.icon {
+        let prev_alpha = tile.alpha_scale;
+        tile.alpha_scale = ((prev_alpha as u16 * b.alpha as u16 + 127) / 255) as u8;
         if b.label.is_empty() {
             draw_menu_icon(
                 tile,
@@ -989,7 +1109,9 @@ fn draw_button(tile: &mut TileCanvas<'_>, ox: i32, oy: i32, b: &ButtonItem, acce
                 fg,
                 accent,
             );
+            tile.alpha_scale = prev_alpha;
         } else {
+            tile.alpha_scale = prev_alpha;
             let tw = font::text_width(&b.label, 1);
             let th = font::text_height(1);
             let tx = 26 + ((b.rect.w - 28 - tw) / 2).max(0);
@@ -1001,9 +1123,12 @@ fn draw_button(tile: &mut TileCanvas<'_>, ox: i32, oy: i32, b: &ButtonItem, acce
                 responsive: false,
                 text: b.label.clone(),
                 color: fg,
+                alpha: b.alpha,
                 scale: 1,
             };
             draw_text(tile, abs.x, abs.y, &label);
+            let prev_alpha = tile.alpha_scale;
+            tile.alpha_scale = ((prev_alpha as u16 * b.alpha as u16 + 127) / 255) as u8;
             draw_menu_icon(
                 tile,
                 abs.x + 8,
@@ -1012,6 +1137,7 @@ fn draw_button(tile: &mut TileCanvas<'_>, ox: i32, oy: i32, b: &ButtonItem, acce
                 fg,
                 accent,
             );
+            tile.alpha_scale = prev_alpha;
         }
     } else {
         let tw = font::text_width(&b.label, 1);
@@ -1024,18 +1150,46 @@ fn draw_button(tile: &mut TileCanvas<'_>, ox: i32, oy: i32, b: &ButtonItem, acce
             responsive: false,
             text: b.label.clone(),
             color: fg,
+            alpha: b.alpha,
             scale: 1,
         };
         draw_text(tile, abs.x, abs.y, &label);
     }
-    let bg = if b.pressed {
+    if b.active && is_icon_only {
+        let acc = accent.with_alpha_mul(b.alpha);
+        let pill = Rect::new(abs.x + 8, abs.bottom() - 4, (abs.w - 16).max(6), 3);
+        draw_rounded_rect(tile, pill, 1, acc);
+        draw_rounded_border(tile, abs, b.radius, acc);
+        let inset = Rect::new(abs.x + 1, abs.y + 1, (abs.w - 2).max(1), (abs.h - 2).max(1));
+        draw_rounded_border(tile, inset, (b.radius - 1).max(0), acc);
+    } else if b.active && !active_fill {
+        let ring = if b.color.same_rgb(accent) {
+            Color::rgb(255, 255, 255)
+        } else {
+            accent
+        }
+        .with_alpha_mul(b.alpha);
+        draw_rounded_border(tile, abs, b.radius, ring);
+        let inset = Rect::new(abs.x + 1, abs.y + 1, (abs.w - 2).max(1), (abs.h - 2).max(1));
+        draw_rounded_border(tile, inset, (b.radius - 1).max(0), ring);
+    }
+    let bg = if active_fill {
+        let hov = xiara_lang::ThemeColors::lighten(accent, 0.18);
+        if b.pressed {
+            xiara_lang::ThemeColors::darken(hov, 0.84)
+        } else if b.hovered {
+            hov
+        } else {
+            accent
+        }
+    } else if b.pressed {
         xiara_lang::ThemeColors::darken(b.hover_color, 0.84)
     } else if b.hovered {
         b.hover_color
     } else {
         b.color
     };
-    draw_rounded_rect(tile, abs, b.radius, bg);
+    draw_rounded_rect(tile, abs, b.radius, bg.with_alpha_mul(b.alpha));
 }
 
 fn sdf_round_box(px: f32, py: f32, cx: f32, cy: f32, hw: f32, hh: f32, r: f32) -> f32 {
@@ -1096,8 +1250,9 @@ fn sdf_paint<F: Fn(f32, f32) -> f32>(tile: &mut TileCanvas<'_>, ox: i32, oy: i32
             let d = f(lx, ly);
             let cov = (0.55 - d).clamp(0.0, 1.0);
             if cov > 0.01 {
-                let a = (cov * 255.0).round() as u8;
-                tile.blend_pixel(px, py, Color::rgba(c.r, c.g, c.b, a));
+                let col = c.with_alpha_mul(tile.alpha_scale);
+                let a = (col.a as f32 * cov).round() as u8;
+                tile.blend_pixel(px, py, Color::rgba(col.r, col.g, col.b, a));
             }
         }
     }
@@ -1435,6 +1590,7 @@ fn draw_menu(
     m: &MenuPanel,
     focused_input: Option<&str>,
     accent: Color,
+    surface: Color,
     muted: Color,
 ) {
     if !m.visible || m.rect.intersect(tile.rect).is_none() {
@@ -1456,6 +1612,7 @@ fn draw_menu(
             responsive: false,
             text: item.label.clone(),
             color: text_color,
+            alpha: 255,
             scale: 1,
         };
         draw_text(tile, ir.x, ir.y, &label);
@@ -1464,24 +1621,53 @@ fn draw_menu(
         }
         if item.hovered {
             draw_rounded_rect(tile, ir, 6, accent);
+        } else if item.active {
+            let bar_rect = Rect::new(ir.x + 2, ir.y + 5, 3, (ir.h - 10).max(4));
+            draw_rounded_rect(tile, bar_rect, 1, accent);
+            draw_rounded_border(tile, ir, 6, accent);
         }
     }
     for ic in &m.icons {
         draw_icon(tile, m.rect.x, m.rect.y, ic);
     }
     for el in &m.elements {
-        draw_element_sharp(tile, m.rect.x, m.rect.y, el, focused_input, accent, muted);
+        draw_element_sharp(tile, m.rect.x, m.rect.y, el, focused_input, accent, muted, 255);
     }
     for b in &m.buttons {
-        draw_button(tile, m.rect.x, m.rect.y, b, accent);
+        draw_button(tile, m.rect.x, m.rect.y, b, accent, surface);
     }
     for t in &m.texts {
         draw_text(tile, m.rect.x, m.rect.y, t);
     }
-    if let Some(bc) = m.border {
-        draw_rounded_border(tile, m.rect, m.radius, bc);
+    if let Some(sep) = m.separator_rect() {
+        draw_rect(
+            tile,
+            sep,
+            Color::rgba(muted.r, muted.g, muted.b, 110).with_alpha_mul(m.alpha),
+        );
     }
-    draw_rounded_rect(tile, m.rect, m.radius, m.color);
+    if let Some((track, fill_w)) = m.progress_bar_layout() {
+        if fill_w > 0 {
+            draw_rounded_rect(
+                tile,
+                Rect::new(track.x, track.y, fill_w, track.h),
+                1,
+                accent.with_alpha_mul(m.alpha),
+            );
+        }
+        draw_rounded_rect(
+            tile,
+            track,
+            1,
+            Color::rgba(muted.r, muted.g, muted.b, 88).with_alpha_mul(m.alpha),
+        );
+    }
+    if m.alpha > 0 {
+        if let Some(bc) = m.border {
+            draw_rounded_border(tile, m.rect, m.radius, bc.with_alpha_mul(m.alpha));
+        }
+        draw_rounded_rect(tile, m.rect, m.radius, m.color.with_alpha_mul(m.alpha));
+    }
 }
 
 fn draw_bar(
@@ -1489,6 +1675,7 @@ fn draw_bar(
     bar: &BarPanel,
     focused_input: Option<&str>,
     accent: Color,
+    surface: Color,
     muted: Color,
 ) {
     if !bar.visible || bar.rect.intersect(tile.rect).is_none() {
@@ -1498,10 +1685,10 @@ fn draw_bar(
         draw_icon(tile, bar.rect.x, bar.rect.y, ic);
     }
     for el in &bar.elements {
-        draw_element_sharp(tile, bar.rect.x, bar.rect.y, el, focused_input, accent, muted);
+        draw_element_sharp(tile, bar.rect.x, bar.rect.y, el, focused_input, accent, muted, 255);
     }
     for b in &bar.buttons {
-        draw_button(tile, bar.rect.x, bar.rect.y, b, accent);
+        draw_button(tile, bar.rect.x, bar.rect.y, b, accent, surface);
     }
     for t in &bar.texts {
         draw_text(tile, bar.rect.x, bar.rect.y, t);
@@ -1516,14 +1703,17 @@ fn draw_bar(
             responsive: false,
             text: bar.clock_text.clone(),
             color: bar.clock_color,
+            alpha: 255,
             scale: 1,
         };
         draw_text(tile, bar.rect.x, bar.rect.y, &clock);
     }
-    if let Some(bc) = bar.border {
-        draw_rounded_border(tile, bar.rect, bar.radius, bc);
+    if bar.alpha > 0 {
+        if let Some(bc) = bar.border {
+            draw_rounded_border(tile, bar.rect, bar.radius, bc.with_alpha_mul(bar.alpha));
+        }
+        draw_rounded_rect(tile, bar.rect, bar.radius, bar.color.with_alpha_mul(bar.alpha));
     }
-    draw_rounded_rect(tile, bar.rect, bar.radius, bar.color);
 }
 
 fn point_to_seg_dist(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
@@ -1635,8 +1825,11 @@ fn sample_cursor_pixel(
     accent: Color,
 ) -> Option<(u8, u8, u8, f32)> {
     use crate::scene::CursorKind;
-    let s = m.size.max(12) as f32;
-    let outline_w = 1.2f32;
+    let s = m.size.clamp(12, 48) as f32;
+    let k = s / 20.0;
+    let nx = lx / k;
+    let ny = ly / k;
+    let outline_w = (1.15 * k).clamp(0.9, 2.0);
 
     let shade_sdf = |signed: f32| -> Option<(u8, u8, u8, f32)> {
         let outer = (0.7 - (signed - outline_w)).clamp(0.0, 1.0);
@@ -1651,50 +1844,61 @@ fn sample_cursor_pixel(
     };
 
     match m.kind {
-        CursorKind::Default => shade_sdf(sd_arrow_poly(lx, ly, s)),
+        CursorKind::Default => shade_sdf(sd_arrow_poly(nx, ny, 20.0) * k),
         CursorKind::TextSelect => {
-            let hh = s * 0.44;
-            let stem = sdf_segment(lx, ly, 0.0, -hh + 1.0, 0.0, hh - 1.0) - 0.75;
-            let top = sdf_segment(lx, ly, -3.8, -hh, 3.8, -hh) - 0.75;
-            let bot = sdf_segment(lx, ly, -3.8, hh, 3.8, hh) - 0.75;
-            shade_sdf(stem.min(top).min(bot))
+            let hh = 8.8;
+            let stem = sdf_segment(nx, ny, 0.0, -hh + 1.0, 0.0, hh - 1.0) - 0.75;
+            let top = sdf_segment(nx, ny, -3.8, -hh, 3.8, -hh) - 0.75;
+            let bot = sdf_segment(nx, ny, -3.8, hh, 3.8, hh) - 0.75;
+            shade_sdf(stem.min(top).min(bot) * k)
         }
         CursorKind::Click => {
-            let index = sdf_segment(lx, ly, 0.0, 0.8, 0.0, 9.6) - 1.85;
-            let palm = sdf_round_box(lx, ly, 3.6, 11.2, 4.6, 4.2, 3.2);
-            let mid = sdf_segment(lx, ly, 3.0, 7.6, 3.0, 10.6) - 1.5;
-            let ring = sdf_segment(lx, ly, 5.6, 8.2, 5.6, 11.0) - 1.45;
-            let pinky = sdf_segment(lx, ly, 7.9, 9.3, 7.9, 11.8) - 1.3;
-            let thumb = sdf_segment(lx, ly, -3.0, 9.6, 0.6, 12.6) - 1.65;
-            shade_sdf(index.min(palm).min(mid).min(ring).min(pinky).min(thumb))
+            let index = sdf_segment(nx, ny, 0.0, 0.8, 0.0, 9.6) - 1.85;
+            let palm = sdf_round_box(nx, ny, 3.6, 11.2, 4.6, 4.2, 3.2);
+            let mid = sdf_segment(nx, ny, 3.0, 7.6, 3.0, 10.6) - 1.5;
+            let ring = sdf_segment(nx, ny, 5.6, 8.2, 5.6, 11.0) - 1.45;
+            let pinky = sdf_segment(nx, ny, 7.9, 9.3, 7.9, 11.8) - 1.3;
+            let thumb = sdf_segment(nx, ny, -3.0, 9.6, 0.6, 12.6) - 1.65;
+            shade_sdf(index.min(palm).min(mid).min(ring).min(pinky).min(thumb) * k)
         }
-        CursorKind::Horizontal => shade_sdf(sd_double_arrow(lx, ly, s * 0.48)),
-        CursorKind::Vertical => shade_sdf(sd_double_arrow(ly, lx, s * 0.48)),
+        CursorKind::Horizontal => shade_sdf(sd_double_arrow(nx, ny, 9.6) * k),
+        CursorKind::Vertical => shade_sdf(sd_double_arrow(ny, nx, 9.6) * k),
         CursorKind::Diagonal => {
             let c = std::f32::consts::FRAC_1_SQRT_2;
-            let rx = lx * c + ly * c;
-            let ry = -lx * c + ly * c;
-            shade_sdf(sd_double_arrow(rx, ry, s * 0.48))
+            let rx = nx * c + ny * c;
+            let ry = -nx * c + ny * c;
+            shade_sdf(sd_double_arrow(rx, ry, 9.6) * k)
         }
         CursorKind::Diagonal2 => {
             let c = std::f32::consts::FRAC_1_SQRT_2;
-            let rx = lx * c - ly * c;
-            let ry = lx * c + ly * c;
-            shade_sdf(sd_double_arrow(rx, ry, s * 0.48))
+            let rx = nx * c - ny * c;
+            let ry = nx * c + ny * c;
+            shade_sdf(sd_double_arrow(rx, ry, 9.6) * k)
         }
         CursorKind::Loading => {
-            let bg_ring = (lx.hypot(ly) - 6.6).abs() - 2.3;
-            if let Some(sp) = sample_spinner(lx, ly, 0.0, 0.0, 6.6, 1.55, m.anim_phase, accent) {
+            let bg_ring = ((nx.hypot(ny) - 6.6).abs() - 2.3) * k;
+            if let Some(sp) =
+                sample_spinner(lx, ly, 0.0, 0.0, 6.6 * k, 1.55 * k, m.anim_phase, accent)
+            {
                 Some(sp)
             } else {
                 shade_sdf(bg_ring)
             }
         }
         CursorKind::LoadingBg => {
-            if let Some(arrow) = shade_sdf(sd_arrow_poly(lx, ly, s * 0.9)) {
+            if let Some(arrow) = shade_sdf(sd_arrow_poly(nx, ny, 18.0) * k) {
                 Some(arrow)
             } else {
-                sample_spinner(lx, ly, 13.5, 14.5, 4.4, 1.25, m.anim_phase, accent)
+                sample_spinner(
+                    lx,
+                    ly,
+                    13.5 * k,
+                    14.5 * k,
+                    4.4 * k,
+                    1.25 * k,
+                    m.anim_phase,
+                    accent,
+                )
             }
         }
     }

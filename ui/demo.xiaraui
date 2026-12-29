@@ -31,7 +31,7 @@ window id=info title="Renderer Architecture" icon="info" x=80 y=384 w=470 h=250 
   text "Z-Order Occlusion Active" x=22 y=50 color=success
   text "Click this window to raise it above others." x=22 y=78 color=text
   text "Drag any titlebar to test SCM dirty tracking." x=22 y=104 color=text
-  text "Zero transparency — pure opaque LLR layers." x=22 y=130 color=muted
+  text "Opaque by default — per-element alpha supported." x=22 y=130 color=muted
   button "Switch Shader" x=22 y=190 w=146 h=34 radius=8 color=#0f766e hover=#14b8a6 text_color=on_accent action=cycle_shader
 
 menu id=apps_menu kind=apps x=12 y=290 w=264 radius=10 color=surface border=accent text_color=text visible=false
@@ -67,7 +67,6 @@ menu id=display_menu kind=display x=748 y=320 w=230 radius=10 color=surface bord
 
 menu id=ctx_menu kind=right_click x=120 y=390 w=236 radius=10 color=surface border=accent text_color=text visible=false
   item "Settings" icon="settings" action=open_window:settings
-  item "Toggle Light/Dark" icon="settings" action=toggle_theme
   item "Display Resolution..." icon="settings" action=toggle_display_menu
   item "Toggle Floating Bar" icon="welcome" action=toggle_floating
   item "Cycle Vulkan Shader" icon="info" action=cycle_shader

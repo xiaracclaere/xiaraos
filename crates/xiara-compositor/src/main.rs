@@ -77,10 +77,7 @@ impl AppState {
             "dev_hello".to_string(),
             Box::new(|scene: &mut Scene| {
                 println!("[app] dev_decide handler 'dev_hello' triggered!");
-                if let Some(m) = scene.menu.notifications.first_mut() {
-                    m.visible = !m.visible;
-                    scene.dirty.mark_rect_dirty(m.rect);
-                }
+                scene.execute_action("toggle_notification");
             }),
         );
         let mut toggle_on = true;
@@ -214,16 +211,7 @@ impl AppState {
     }
 
     fn show_status_notification(&mut self, title: &str, body: &str) {
-        if let Some(m) = self.scene.menu.notifications.first_mut() {
-            if let Some(t0) = m.texts.get_mut(0) {
-                t0.text = title.to_string();
-            }
-            if let Some(t1) = m.texts.get_mut(1) {
-                t1.text = body.to_string();
-            }
-            m.visible = true;
-            self.scene.dirty.mark_rect_dirty(m.rect);
-        }
+        self.scene.show_notification(Some(title), Some(body));
     }
 
     fn resolve_paint_script() -> Option<PathBuf> {
@@ -687,6 +675,7 @@ user_pref(\"browser.tabs.inTitlebar\", 1);\n",
             }
         }
         self.scene.tick_cursor_animation(dt);
+        self.scene.tick_notifications(dt);
 
         // Force full shader refresh for animated shader mode 2.
         if self.scene.shader_mode == 2 {

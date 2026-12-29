@@ -1,10 +1,17 @@
-# XiaraOS — Beta v0.2
+# XiaraOS — Beta v0.3
 
 **XiaraOS** is an open-source, custom Linux-kernel-based operating system (not a distro) powered by **XiaraUI** — a pure-Rust pixel rendering engine using **Layer-by-Layer Rendering (LLR)** and the **Screen Cleaning Method (SCM)**, **Vulkan** compute shaders for styling and rounded corners, and **wlroots** for display output and Wayland `xdg-shell` app embedding.
 
 Both **XiaraOS** and **XiaraUI** live in this repository.
 
-## What's Included in Beta v0.2
+## What's Included in Beta v0.3
+
+- **New in Beta v0.3**:
+  - **Per-Element Alpha & `#RRGGBBAA` Support**: Every UI element (`window`, `panel`, `bar`, `menu`, `button`, `element`, `icon`, `text`) and Vulkan rounded-corner border supports `alpha` (`0..=255`, `0.0..=1.0`, or `%`) and `#RRGGBBAA` colors, defaulting to 100% opaque (`alpha = 255`).
+  - **Active Accents & App Bar Indicators**: Active Settings options/tabs highlight with the live accent color; open App Bar apps show a rounded white square (`0.3` opacity) with an accent **dot** when visible and unfocused, or an accent **line** when focused.
+  - **Sunset Default Background & Simplified Theme Options**: Default desktop wallpaper gradient is now **Sunset** (`#451a03 → #9a3412`), with clean **Dark** and **Light** theme buttons.
+  - **5-Second Auto-Hiding Notifications**: Notifications show a thin top accent progress bar counting down `5s`; hovering hides the bar and resets the timer, and unhovering restarts it.
+  - **Apps Menu & Cursor Scaling Polish**: Repeat-clicking the **Apps** button closes the menu, a horizontal divider separates Apps from **Power Options...**, active app accents are removed from the Apps menu, and all 9 SDF cursor shapes scale uniformly with cursor size.
 
 - **Custom Linux 6.12 LTS Kernel** (`os/kernel/xiara_x86_64.config`) with `CONFIG_USER_NS`, `CONFIG_OVERLAY_FS`, `CONFIG_VIRTIO_GPU`, `CONFIG_VIRTIO_BLK`, `CONFIG_VIRTIO_NET`, `CONFIG_VIRTIO_INPUT`, and `CONFIG_UNIX98_PTYS`.
 - **PID 1 Init (`crates/xiara-init`)** in Rust: mounts `/proc`, `/sys`, `/dev`, `/dev/pts`, `/dev/shm`, `/run`, `/tmp`, merges bundled apps via `overlayfs`, persists packages/data on an 8 GiB `xiara-data.ext4` disk, starts `seatd`, launches `/bin/xiaraui`, and performs real ACPI poweroff/reboot.
@@ -36,7 +43,7 @@ Requires Fedora (or Toolbox container `xiara-dev` on Silverblue).
 # 1. Provision dev environment (creates Toolbox xiara-dev)
 make setup
 
-# 2. Run unit tests (31 tests)
+# 2. Run unit tests (39 tests)
 make test
 
 # 3. Run XiaraUI nested in your current Wayland desktop
