@@ -11,3 +11,5 @@ __pycache__/
 /.agent/
 /_agents/
 /_agent/
+/xiara-paint
+/tools/xiara-paint/

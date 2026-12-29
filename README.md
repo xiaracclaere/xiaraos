@@ -33,7 +33,6 @@ Both **XiaraOS** and **XiaraUI** live in this repository.
   - `htop` System Monitor
   - Galculator
   - Ristretto Image Viewer
-- **XiaraPaint** (`tools/xiara-paint/README.md`): Companion PyQt6 tile-based editor for drawing binary `.xiarauielement` and `.xiarauiicon` files (the only Python tool in the repository).
 
 ## Quick Start
 
@@ -54,9 +53,6 @@ make kernel initramfs apps-img uefi-img
 
 # 5. Boot XiaraOS in QEMU
 make qemu
-
-# 6. Open XiaraPaint asset editor
-./xiara-paint
 ```
 
 ## Documentation
@@ -64,7 +60,7 @@ make qemu
 - [XiaraUI & OS Crates](crates/README.md)
 - [UI Language & Assets](ui/README.md)
 - [Kernel, Initramfs, Apps Image & QEMU](os/README.md)
-- [XiaraPaint Asset Editor](tools/xiara-paint/README.md)
+- [Changelog](CHANGELOG.md)
 
 ## License
 
